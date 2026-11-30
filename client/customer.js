@@ -22,8 +22,11 @@ new Vue({
     info: null, selected: null, view: null, loading: true, busyFile: false,
     stateTitle: "", stateMessage: "", retryable: false, fileError: "",
     downloading: false, downloadError: "", fileAttempt: 0, infoAttempt: 0, timer: null,
+    previewFullscreen: false,
   }),
   computed: {
+    selectedIndex() { return this.info?.files.findIndex(f => f.id === this.selected?.id) ?? -1; },
+    previewView() { return this.view || {title:this.selected?.name, loading:this.busyFile}; },
     expiryLabel() {
       const end = expiry(this.info?.expiresAt);
       return Number.isFinite(end) ? new Intl.DateTimeFormat("zh-CN", {
@@ -34,14 +37,41 @@ new Vue({
   created() {
     window.addEventListener("pageshow", this.onRestore);
     document.addEventListener("visibilitychange", this.onVisibility);
+    document.addEventListener("fullscreenchange", this.onFullscreenChange);
+    document.addEventListener("keydown", this.onKeydown);
     this.load();
   },
   beforeDestroy() {
     clearTimeout(this.timer);
     window.removeEventListener("pageshow", this.onRestore);
     document.removeEventListener("visibilitychange", this.onVisibility);
+    document.removeEventListener("fullscreenchange", this.onFullscreenChange);
+    document.removeEventListener("keydown", this.onKeydown);
+    this.exitFullscreen();
   },
   methods: {
+    previewLabel(key) { return key; },
+    switchFile(index) {
+      const file = this.info?.files[index];
+      if (file) this.selectFile(file);
+    },
+    onFullscreenChange() {
+      this.previewFullscreen = !!this.$refs.reader && document.fullscreenElement === this.$refs.reader;
+    },
+    onKeydown(event) { if (event.key === "Escape" && this.previewFullscreen) this.exitFullscreen(); },
+    exitFullscreen() {
+      this.previewFullscreen = false;
+      if (this.$refs.reader && document.fullscreenElement === this.$refs.reader)
+        document.exitFullscreen?.().catch(this.onFullscreenChange);
+    },
+    async toggleFullscreen() {
+      if (this.previewFullscreen) return this.exitFullscreen();
+      const reader = this.$refs.reader;
+      this.previewFullscreen = true;
+      try { await reader?.requestFullscreen?.(); } catch { /* Keep the viewport-sized fallback. */ }
+      if (!this.previewFullscreen && reader && document.fullscreenElement === reader)
+        document.exitFullscreen?.().catch(() => {});
+    },
     onRestore(event) { if (event.persisted) this.load(); },
     onVisibility() { if (!document.hidden && this.info) this.load(); },
     sizeLabel(size) {
@@ -51,6 +81,7 @@ new Vue({
       return (size / 1048576).toFixed(1) + " MB";
     },
     hide(title, message, retryable = false) {
+      this.exitFullscreen();
       clearTimeout(this.timer);
       this.infoAttempt++; this.fileAttempt++;
       this.info = this.selected = this.view = null;

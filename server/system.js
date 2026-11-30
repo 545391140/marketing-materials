@@ -2,8 +2,7 @@ import { need, uid, str, visible, active, fileAllowed } from "./access.js";
 import { safeProfile, directoryEmployee, recipient } from "./db.js";
 import { roleList, people, effective, remember, isRoot } from "./roles.js";
 import { allowed, ALL, values } from "../shared/audience.js";
-import { front, permissions, has } from "../shared/permissions.js";
-const protectedCaps = ["users", "roles", "diagnose", "flow", "audit", "catalog"];
+import { front, permissions, has, protectedCaps, roleMenuCatalog, capsForMenus, builtins } from "../shared/permissions.js";
 const recordFor = (s, id) => s.assignments?.find((v) => v.id === id);
 const log = (s, u, action, id, bg) =>
   s.audit.unshift({
@@ -44,7 +43,9 @@ export async function administer(s, c, env, a) {
   if (a.op === "saveRole") {
     need(u.root, 403, "需要平台管理员权限");
     const list = s.businessRoles || (s.businessRoles = []),
-      old = list.find((v) => v.id === a.id);
+      saved = list.find((v) => v.id === a.id),
+      preset = builtins.find((v) => v.id === a.id),
+      old = saved || (preset && {...preset, version: 0});
     need(
       !a.id || (old && old.version === a.version),
       409,
@@ -56,19 +57,21 @@ export async function administer(s, c, env, a) {
       400,
       "角色名称为空或重复"
     );
-    need(
-      Array.isArray(a.caps) &&
-        a.caps.every((k) => Object.hasOwn(permissions, k) && k !== "roles"),
-      400,
-      "无效权限"
-    );
+    const byMenu = Object.hasOwn(a, "menuIds");
+    const renaming = !byMenu && !Object.hasOwn(a, "caps") && old;
+    need(renaming || (byMenu
+      ? Array.isArray(a.menuIds) && a.menuIds.every((id) => roleMenuCatalog.has(id))
+      : !old?.menuIds && Array.isArray(a.caps) && a.caps.every((k) => Object.hasOwn(permissions, k) && k !== "roles")),
+    400, "无效的角色授权");
+    const menuIds = byMenu ? [...new Set(a.menuIds)] : old?.menuIds;
     const r = {
       id: old?.id || uid(),
       name,
-      caps: [...new Set(a.caps)],
+      ...(menuIds ? { menuIds } : {}),
+      caps: menuIds ? capsForMenus(menuIds) : renaming ? old.caps : [...new Set(a.caps)],
       version: (old?.version || 0) + 1,
     };
-    if (old) Object.assign(old, r);
+    if (saved) Object.assign(saved, r);
     else list.push(r);
     log(
       s,

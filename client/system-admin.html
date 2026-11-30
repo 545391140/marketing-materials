@@ -1,32 +1,59 @@
 <div class="system-admin">
 <template v-if="section==='用户管理'">
   <template v-if="!person">
-    <div class="tools-row"><input v-model="q" placeholder="搜索姓名、用户 ID 或组织"><button v-if="system.canSync" class="btn" :disabled="busy" @click="save({op:'syncDirectory'})">{{system.cursor?'继续同步下一页':'同步 PC 用户'}}</button><button v-if="system.canSyncOa" class="btn" :disabled="busy" @click="save({op:'syncDirectory',source:'OA'})">{{system.oaCursor?'继续同步 OA 下一页':'同步 OA 员工'}}</button></div>
-    <button class="row-item" v-for="p in rows" :key="p.id" @click="select(p)"><span class="grow"><strong>{{p.name}}</strong><small>{{p.id}} · {{p.org}} · {{p.active===false?'已停用':'有效'}}</small></span><span>{{p.scopes.map(s=>s.bg).join('、')}}</span><ic n="ChevronRight"/></button>
-    <p v-if="!rows.length" class="empty">没有匹配的用户</p>
+    <div class="tools-row"><input v-model="q" placeholder="搜索姓名、工号、锐捷邮箱或组织"><button v-if="system.canSync" class="btn" :disabled="busy" @click="save({op:'syncDirectory'})">{{system.cursor?'继续同步下一页':'同步 PC 用户'}}</button><button v-if="system.canSyncOa" class="btn" :disabled="busy" @click="save({op:'syncDirectory',source:'OA'})">{{system.oaCursor?'继续同步 OA 下一页':'同步 OA 员工'}}</button></div>
+    <div v-if="rows.length" class="admin-table-wrap" tabindex="0" role="region" aria-label="用户列表">
+      <table class="admin-table">
+        <thead><tr><th scope="col">姓名</th><th scope="col">工号</th><th scope="col">锐捷邮箱</th><th scope="col">组织</th><th scope="col">状态</th><th scope="col">业务范围（BG）</th><th scope="col">角色</th><th scope="col">操作</th></tr></thead>
+        <tbody>
+          <tr v-for="p in rows" :key="p.id">
+            <th scope="row">{{p.name}}</th>
+            <td>{{p.employeeNo || '—'}}</td>
+            <td>{{p.workEmail || '—'}}</td>
+            <td>{{p.org || '—'}}</td>
+            <td class="admin-nowrap"><span class="badge">{{p.active===false?'已停用':'有效'}}</span></td>
+            <td>{{p.scopes.map(s=>s.bg).join('、') || '—'}}</td>
+            <td><span v-if="p.root">平台管理员</span><template v-else-if="p.scopes.length"><div v-for="scope in p.scopes" :key="scope.bg">{{names(scope.ids)}}</div></template><span v-else>—</span></td>
+            <td><div class="admin-actions"><button type="button" class="btn mini" :aria-label="'查看授权：' + p.name" @click="select(p)">查看授权</button></div></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p v-else class="empty">没有匹配的用户</p>
   </template><form v-else class="form" @submit.prevent="save({op:'assignRoles',userId:person.id,bg,ids,version:person.version})">
     <h3>{{person.name}} · 角色授权</h3><p>{{person.id}} · {{person.org}}</p>
     <label>授权 BG<select v-model="bg" @change="pick"><option v-for="g in person.scopes">{{g.bg}}</option></select></label>
     <p v-for="g in person.grants.filter(g=>g.bg===bg)" class="meta-line">{{g.bg}} · {{g.region}} · {{g.country || '未指定国家'}} · {{g.channel}}</p>
     <p v-if="person.root" class="notice">平台管理员由部署配置指定。</p>
-    <p v-else-if="!mayAssign" class="muted">{{names(ids)}} · 当前账号仅可查阅此用户</p><template v-else><label v-for="r in allowedRoles" class="tick"><input type="checkbox" :value="r.id" v-model="ids">{{r.name}}</label></template>
+    <p v-else-if="!mayAssign" class="muted">{{names(ids)}} · 当前账号仅可查阅此用户</p><div v-else class="user-role-grid" role="group" aria-label="可分配角色"><label v-for="r in allowedRoles" :key="r.id" class="tick"><input type="checkbox" :value="r.id" v-model="ids"><span>{{r.name}}</span></label></div>
     <div class="action-row"><button v-if="mayAssign" class="btn red" :disabled="busy">保存授权</button><button type="button" class="btn" @click="person=null">返回用户列表</button></div>
   </form>
 </template>
-<div v-if="section==='菜单权限' && !role">
-  <div v-for="[area,items] in menuCatalog" :key="area"><h3>{{area}}</h3>
-    <div class="manage-row" v-for="[name,icon,keys] in items" :key="name"><div class="grow"><strong>{{name}}</strong>
-      <small>入口权限 · {{keys.map(k=>permissions[k]).join(' / ')}}</small>
-      <div class="action-row"><button class="btn mini" v-for="r in system.roles.filter(r=>r.caps.some(k=>keys.includes(k)))" @click="editRole(r)">{{r.name}}</button><span class="badge" v-if="keys.includes('roles')">平台管理员</span></div>
-    </div></div></div>
-</div>
-<template v-if="section==='角色管理' || (section==='菜单权限' && role)">
-  <template v-if="!role"><button class="btn red" @click="editRole(null)">新建业务角色</button>
-    <button class="row-item" v-for="r in system.roles" @click="editRole(r)"><span class="grow"><strong>{{r.name}}</strong><small>{{r.caps.map(k=>permissions[k]).join('、')}}</small></span><span class="badge">{{r.builtin?'内置':'自定义'}}</span></button>
-  </template><form v-else class="form" @submit.prevent="save({...role,op:'saveRole'})"><label>角色名称<input v-model.trim="role.name" required :disabled="role.builtin"></label>
-    <h3>菜单与操作权限</h3><div class="cap-grid"><label class="tick" v-for="(label,k) in permissions" v-if="k!=='roles'"><input type="checkbox" :disabled="role.builtin" v-model="role.caps" :value="k">{{label}}</label></div>
-    <p>可见后台菜单：{{groups.flatMap(g=>g[1]).filter(m=>m[2].some(k=>role.caps.includes(k))).map(m=>m[0]).join('、') || '无'}}</p>
-    <div class="action-row"><button v-if="!role.builtin" class="btn red" :disabled="busy">保存角色</button><button class="btn" type="button" @click="role=null">返回角色列表</button></div>
+<template v-if="section==='角色管理'">
+  <template v-if="!role">
+    <div class="tools-row"><button type="button" class="btn red" @click="editRole(null)">新建业务角色</button></div>
+    <div v-if="system.roles.length" class="admin-table-wrap" tabindex="0" role="region" aria-label="业务角色列表">
+      <table class="admin-table">
+        <thead><tr><th scope="col">角色名称</th><th scope="col">角色类型</th><th scope="col">已授权菜单</th><th scope="col">操作</th></tr></thead>
+        <tbody>
+          <tr v-for="r in system.roles" :key="r.id">
+            <th scope="row">{{r.name}}</th>
+            <td class="admin-nowrap"><span class="badge">{{r.builtin?'内置':'自定义'}}</span></td>
+            <td>{{menuNames(r)}}</td>
+            <td><div class="admin-actions"><button type="button" class="btn mini" :aria-label="(r.builtin?'查看角色：':'编辑角色：') + r.name" @click="editRole(r)">{{r.builtin?'查看角色':'编辑角色'}}</button></div></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p v-else class="empty">暂无业务角色</p>
+  </template><form v-else class="form" @submit.prevent="saveRole"><label>角色名称<input v-model.trim="role.name" required :disabled="busy"></label>
+    <div class="tools-row"><h3 class="grow">授权菜单</h3><button type="button" class="btn mini" data-role-menu-bulk="all" :disabled="busy" @click="toggleRoleMenus(allRoleMenuItems)">{{allRoleMenusSelected(allRoleMenuItems)?'取消全部菜单':'全选所有菜单'}}</button></div>
+    <fieldset v-for="[area,items] in roleMenuGroups" :key="area" class="scope-group" :disabled="busy">
+      <legend>{{area}}</legend>
+      <div v-if="items.length" class="tools-row"><button type="button" class="btn mini" data-role-menu-bulk="group" :aria-label="(allRoleMenusSelected(items)?'取消全选：':'全选：')+area" @click="toggleRoleMenus(items)">{{allRoleMenusSelected(items)?'取消本组全选':'全选本组'}}</button></div>
+      <div class="cap-grid"><label v-for="[label,icon,keys,id] in items" :key="id" class="tick role-menu-option"><input type="checkbox" v-model="role.menuIds" :value="id"><span>{{label}}<small v-if="!role.legacy || roleMenusChanged">{{keys.map(k=>permissions[k]).join('、')}}</small><small v-else>{{keys.filter(k=>role.caps.includes(k)).map(k=>permissions[k]).join('、')}}</small></span></label></div>
+    </fieldset>
+    <div class="action-row"><button class="btn red" :disabled="busy">{{busy?'保存中…':'保存角色'}}</button><button class="btn" type="button" :disabled="busy" @click="role=null">返回角色列表</button></div>
   </form>
 </template>
 <form v-if="section==='权限诊断'" class="form" @submit.prevent="check"><label>目标用户<select required v-model="who" @change="result=null"><option value="" disabled>选择用户</option><option v-for="p in system.accounts" :value="p.id">{{p.name}} · {{p.id}}</option></select></label>
@@ -34,8 +61,21 @@
   <button class="btn">查询原因</button><p v-if="error">{{error}}</p><template v-if="result"><h3>{{result.reason}}</h3><p v-for="f in result.files">{{f.name}} · {{f.reason}}</p></template>
 </form>
 <template v-if="section==='在途审批'">
-  <button class="row-item" v-for="d in pending" @click="transfer=d;reason='';to=''"><span class="grow"><strong>{{d.title}}</strong><small>{{d.bg}} · {{d.approval ? d.approval.steps[d.approval.index].name : '发布审核'}} · {{admin.stalled.includes(d.id)?'目录内无可处理人员':'等待审核'}}</small></span>转派</button>
-  <p v-if="!pending.length" class="empty">暂无在途审批</p>
+  <div v-if="pending.length" class="admin-table-wrap" tabindex="0" role="region" aria-label="在途审批列表">
+    <table class="admin-table">
+      <thead><tr><th scope="col">资料标题</th><th scope="col">归属 BG</th><th scope="col">当前审批节点</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
+      <tbody>
+        <tr v-for="d in pending" :key="d.id">
+          <th scope="row">{{d.title}}</th>
+          <td class="admin-nowrap">{{d.bg}}</td>
+          <td>{{d.approval ? d.approval.steps[d.approval.index].name : '发布审核'}}</td>
+          <td><span class="badge">{{admin.stalled.includes(d.id)?'目录内无可处理人员':'等待审核'}}</span></td>
+          <td><div class="admin-actions"><button type="button" class="btn mini" :aria-label="'转派审批：' + d.title" @click="transfer=d;reason='';to=''">转派</button></div></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <p v-else class="empty">暂无在途审批</p>
   <form v-if="transfer" class="form" @submit.prevent="save({op:'reassignStep',id:transfer.id,token:transfer.approval ? transfer.approval.token : '',to,comment:reason})"><h3>{{transfer.title}}</h3>
   <label>接收人业务账号 ID<input required v-model.trim="to"></label><label>转派原因<textarea required v-model.trim="reason"></textarea></label><button class="btn red" :disabled="busy">确认转派</button></form>
 </template></div>

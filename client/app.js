@@ -2,7 +2,7 @@ import shareControls from "./share-controls.js";
 import {readPreview} from "./document-preview.js";
 import { matchesMaterial, searchContext, languages } from "../shared/discovery.js";
 import opportunityLists from "./opportunities.js";
-import { has } from "../shared/permissions.js";
+import { has, hasMenu } from "../shared/permissions.js";
 import Vue from "vue";
 import Vuex from "vuex";
 import VueI18n from "vue-i18n";
@@ -80,6 +80,8 @@ const app = new Vue({
       notes: "",
       preview: {},
       previewSeq: 0,
+      previewFullscreen: false,
+      share: {},
       toastTimer: null,
       focusReturn: null,
       taskNames: tasks,
@@ -122,8 +124,8 @@ const app = new Vue({
       return this.scenes[this.pick];
     },
     frontNav(){
-      const nav={discover:["资料发现","browse"],library:["资料库","browse"],packs:["场景包","kits"],work:["我的工作台","personal"]};
-      return Object.fromEntries(Object.entries(nav).filter(([,v])=>has(this.d?.user,v[1])).map(([k,v])=>[k,v[0]]));
+      const nav={discover:["资料发现","resources"],library:["资料库","resources"],packs:["场景包","portal-kits"],work:["我的工作台","personal"]};
+      return Object.fromEntries(Object.entries(nav).filter(([,v])=>hasMenu(this.d?.user,v[1])).map(([k,v])=>[k,v[0]]));
     },
     staff() {
       return !!this.d?.canManage;
@@ -140,6 +142,9 @@ const app = new Vue({
     },
     material() {
       return this.d?.materials.find((m) => m.id === this.detailId);
+    },
+    canShareMaterial() {
+      return this.canFront("personal") && !!this.material?.files.some(f => f.canShare);
     },
     kit() {
       return this.d?.packs.find((k) => k.id === this.kitId);
@@ -199,19 +204,30 @@ const app = new Vue({
     window.addEventListener("keydown", this.key);
     this.inboxTimer = window.setInterval(this.pollInbox, 30000);
     window.addEventListener("focus", this.pollInbox);
+    document.addEventListener("fullscreenchange", this.previewFullscreenChanged);
   },
   beforeDestroy() {
     clearInterval(this.inboxTimer);
     window.removeEventListener("focus", this.pollInbox);
     window.removeEventListener("keydown", this.key);
     window.removeEventListener("hashchange", this.route);
+    document.removeEventListener("fullscreenchange", this.previewFullscreenChanged);
+    this.exitPreviewFullscreen();
   },
   watch: {
+    detailId() { this.share = {}; },
     modal(v, old) {
+      if (v !== "detail") this.share = {};
+      if (old === "preview" && v !== "preview") this.exitPreviewFullscreen();
       document.body.classList.toggle("lock", !!v);
       this.err = "";
       if (!old && v) this.focusReturn = document.activeElement;
-      if (v) this.$nextTick(() => this.$refs.dialog?.focus());
+      if (v) this.$nextTick(() => {
+        const dialog = this.$refs.dialog;
+        const attachment = old === "preview" && v === "detail"
+          ? dialog?.querySelectorAll(".attachment-preview-btn")[this.preview.attachmentIndex] : null;
+        (attachment || dialog)?.focus();
+      });
       else this.$nextTick(() => this.focusReturn?.focus?.());
     },
   },
@@ -267,6 +283,44 @@ const app = new Vue({
       await store.dispatch("load");
       this.due = this.d.prefs.deadline;
       this.notes = this.d.prefs.notes;
+    },
+    async shareMaterial() {
+      const m = this.material;
+      if (!this.canShareMaterial || this.share.pending) return;
+      if (this.share.path) {
+        this.share.open = !this.share.open;
+        return;
+      }
+      const files = m.files.filter(f => f.canShare).map(f => f.id);
+      const share = this.share = {open:true,pending:true,error:"",path:"",manual:false};
+      try {
+        const result = await call("shares", {mid:m.id,version:m.version,files,downloads:[],days:7});
+        if (!result.path) throw new Error(this.tx("链接生成失败，请重试。"));
+        share.path = result.path;
+        // Updating the workspace list must not block copying an already-created link.
+        const previous = this.d;
+        call("portal/state").then(next => {
+          if (this.d === previous && next.user.id === previous.user.id) store.commit("refresh", next);
+        }).catch(() => {});
+      } catch (e) {
+        share.error = this.tx(e.message);
+      } finally {
+        share.pending = false;
+      }
+    },
+    async copyMaterialShare() {
+      const share = this.share;
+      if (!share.path) return;
+      try {
+        await navigator.clipboard.writeText(share.path);
+        share.manual = false;
+        this.toast(this.tx("已复制客户链接"));
+      } catch {
+        if (this.share !== share || !share.open) return;
+        share.manual = true;
+        this.$refs.shareUrl?.focus();
+        this.$refs.shareUrl?.select();
+      }
     },
     toast(msg, bad = false) {
       this.alert = msg;
@@ -427,12 +481,46 @@ const app = new Vue({
         else this.modal = "unavailable";
       }
     },
+    previewFullscreenChanged() {
+      if (this.modal === "preview") {
+        this.previewFullscreen = document.fullscreenElement === this.$refs.dialog;
+      }
+    },
+    exitPreviewFullscreen() {
+      this.previewFullscreen = false;
+      if (document.fullscreenElement && document.fullscreenElement === this.$refs.dialog) {
+        document.exitFullscreen?.().catch(() => this.previewFullscreenChanged());
+      }
+    },
+    async togglePreviewFullscreen() {
+      if (this.previewFullscreen) return this.exitPreviewFullscreen();
+      const dialog = this.$refs.dialog;
+      this.previewFullscreen = true;
+      // Keep the viewport-sized reader if native fullscreen is unavailable or blocked.
+      try { await dialog?.requestFullscreen?.(); } catch { /* fallback already active */ }
+      if (this.modal !== "preview" || !this.previewFullscreen) {
+        if (dialog && document.fullscreenElement === dialog) this.exitPreviewFullscreen();
+      }
+    },
+    leavePreview(back) {
+      this.exitPreviewFullscreen();
+      if (back) this.modal = back;
+      else this.close();
+    },
+    switchPreviewFile(index) {
+      const m = this.material;
+      const file = m?.files[index];
+      if (file && m.id === this.preview.materialId && index !== this.preview.attachmentIndex) this.previewFile(m, file);
+    },
     async previewFile(m, f, draft = false) {
       let seq = ++this.previewSeq;
       this.preview = {
         title: f.name,
         loading: true,
         back: draft ? "" : "detail",
+        attachmentIndex: m.files?.indexOf(f),
+        materialId: m.id,
+        files: draft ? null : m.files,
       };
       this.modal = "preview";
       try {
@@ -441,7 +529,7 @@ const app = new Vue({
         if (seq === this.previewSeq) this.preview = { ...this.preview, ...result, loading: false };
       } catch (e) {
         if (seq === this.previewSeq)
-          this.preview = { ...this.preview, text: e.message, loading: false };
+          this.preview = { ...this.preview, error: e.message, loading: false };
       }
     },
     canFront(key){return has(this.d?.user,key);},
@@ -521,7 +609,9 @@ const app = new Vue({
     },
     key(e) {
       if (e.key === "Escape") {
-        if (this.modal) this.close();
+        if (this.modal === "preview" && this.previewFullscreen) this.exitPreviewFullscreen();
+        else if (this.modal === "preview") this.leavePreview(this.preview.back);
+        else if (this.modal) this.close();
         else {
           this.account = false;
           this.menu = false;
@@ -539,7 +629,7 @@ const app = new Vue({
       if (e.key === "Tab" && this.modal) {
         const nodes = [
           ...this.$refs.dialog.querySelectorAll(
-            "button,input,textarea,select,a[href]",
+            "button,input,textarea,select,a[href],[tabindex='0']",
           ),
         ].filter((n) => !n.disabled && n.offsetParent !== null);
         if (

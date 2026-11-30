@@ -18,9 +18,11 @@ export async function saveFlow(s, ctx, env, input) {
   need(!input.active || !rules.some((r) => r.id !== prior?.id && r.active && r.bg === bg &&
     r.priority === priority), 409, "同一 BG 的启用流程须使用不同优先级");
   const product = str(input.product), solution = str(input.solution), type = str(input.type);
-  need((!product || s.library.products?.includes(product)) &&
-    (!solution || s.library.solutions?.includes(solution)) &&
-    (!type || s.library.types.some((t) => t.name === type)), 400, "请使用目录中的产品、方案和资料类型");
+  const available = (kind, key, value) => !value || (s.library[key]?.includes(value) &&
+    (prior?.[kind] === value || !s.library.entryDetails?.[kind]?.some(row=>row.name===value && row.active===false)));
+  need(available("product","products",product) && available("solution","solutions",solution) &&
+    (!type || s.library.types.some(t=>t.name===type && (t.active!==false || prior?.type===type))),
+    400,"请选择启用的产品、方案和资料类型");
   need(Array.isArray(input.steps) && input.steps.length >= 1 && input.steps.length <= 10,
     400, "请配置 1 至 10 个审批节点");
   const steps = [];

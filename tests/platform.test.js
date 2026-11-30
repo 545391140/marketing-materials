@@ -5,6 +5,7 @@ import worker from "../dist/server/index.js";
 import adminWorker from "../dist/admin/index.js";
 import { allowed } from "../server/access.js";
 import { JSDOM, VirtualConsole } from "jsdom";
+import { unzipSync, strFromU8 } from "fflate";
 function backend() {
   const objects = new Map();
   return {
@@ -77,6 +78,129 @@ function harness(env = backend()) {
     assert.equal((await get("/api/profile", { id })).status, 200);
   return { get, data, act, user, env, jar };
 }
+test("built-in roles can be updated in place without reassigning existing users", async () => {
+  const h = harness();
+  await h.user("admin");
+  const builtin = (await h.data()).admin.system.roles.find(r=>r.id==="editor");
+  await h.act({op:"saveRole",id:builtin.id,version:0,name:"新版内容编辑"});
+  const renamed = (await h.data()).admin.system.roles.find(r=>r.id===builtin.id);
+  assert.equal(renamed.name,"新版内容编辑");
+  assert.equal(renamed.legacy,true);
+  assert.deepEqual(renamed.caps,builtin.caps);
+  const change = {op:"saveRole",id:builtin.id,version:renamed.version,name:renamed.name,menuIds:["catalog"]};
+  await h.act(change);
+  await h.act(change,409);
+  const matches = (await h.data()).admin.system.roles.filter(r=>r.id===builtin.id);
+  assert.equal(matches.length,1);
+  assert.equal(matches[0].builtin,true);
+  assert.deepEqual(matches[0].menuIds,["catalog"]);
+  await h.user("editor");
+  assert.deepEqual((await h.data()).user.scopes[0].caps,["catalog"]);
+  await h.act({op:"library",kind:"category",name:"内置角色授权回归"});
+  await h.act({...change,version:matches[0].version},403);
+});
+
+test("menu grants are saved server-side, grant all mapped operations, and revoke on role edit", async () => {
+  const h = harness();
+  await h.user("admin");
+  const create = {op:"saveRole",name:"菜单授权回归",menuIds:["materials", "gaps"],caps:["roles", "catalog"]};
+  await h.act({...create,menuIds:["roles"]},400);
+  await h.act(create);
+  const role = (await h.data()).admin.system.roles.find(r=>r.name===create.name);
+  assert.deepEqual(role.menuIds,["materials","gaps"]);
+  assert.deepEqual(role.caps,["read","edit","withdraw","gaps"]);
+  await h.act({op:"assignRoles",userId:"partner",bg:"EBG",ids:[role.id],version:0},400);
+  await h.act({op:"assignRoles",userId:"sales",bg:"EBG",ids:[role.id],version:0});
+  await h.user("sales");
+  const granted = await h.data();
+  assert.deepEqual(granted.user.scopes.map(({bg,menuIds,caps})=>({bg,menuIds,caps})),[
+    {bg:"EBG",menuIds:role.menuIds,caps:role.caps},
+  ]);
+  assert.equal((await h.get("/api/admin/gaps")).status,200);
+  const upload = new FormData();
+  upload.append("file",new Blob(["role test"],{type:"text/plain"}),"role.txt");
+  assert.equal((await h.get("/api/upload",upload)).status,200);
+  await h.act({op:"library",kind:"category",name:"无目录权限"},403);
+  await h.act({...create, name:"不能自行授权"},403);
+  await h.user("admin");
+  await h.act({op:"saveRole",id:role.id,name:role.name,version:role.version,menuIds:["flow"]});
+  await h.act({op:"saveRole",id:role.id,name:role.name,version:role.version,menuIds:[]},409);
+  await h.user("sales");
+  assert.deepEqual((await h.data()).user.scopes[0].menuIds,["flow"]);
+  assert.equal((await h.get("/api/admin/gaps")).status,403);
+  assert.equal((await h.get("/api/upload",upload)).status,403);
+  await h.act({op:"reassignStep",id:"test"},403);
+  await h.act({op:"saveFlow",name:"菜单授予流程配置",bg:"EBG",priority:1,active:true,steps:[{name:"发布审批",reviewerId:"reviewer"}]});
+  await h.act({op:"saveFlow",name:"不同 BG",bg:"SBG",priority:1,active:true,steps:[{name:"发布审批"}]},403);
+});
+
+test("catalog rename preserves material references and disabling only blocks new assignments", async () => {
+  const h = harness();
+  await h.user("admin");
+  const base = (await h.data()).admin.published.find(m=>m.id==="retail");
+  const renamed = base.cat + "（新版）";
+  await h.act({op:"library",kind:"category",name:base.cat},409);
+  await h.act({op:"library",kind:"category",originalName:base.cat,name:renamed,description:"目录说明",active:false});
+  const updated = (await h.data()).admin;
+  assert.deepEqual(updated.library.entries.category.find(x=>x.name===renamed),{name:renamed,description:"目录说明",active:false});
+  assert.equal(updated.published.find(m=>m.id===base.id).cat,renamed);
+  await h.user("editor");
+  const prior = (await h.data()).admin.published.find(m=>m.id===base.id);
+  const save = {...prior,op:"save",id:"",mid:prior.id,submit:false};
+  await h.act(save);
+  const upload = new FormData();
+  upload.append("file",new Blob(["catalog test"],{type:"text/plain"}),"catalog.txt");
+  const file = await (await h.get("/api/upload",upload)).json();
+  const draft = {...save,mid:"",files:[{id:file.id,usage:"伙伴学习",inherit:true}]};
+  await h.act(draft,400);
+  await h.user("admin");
+  await h.act({op:"library",kind:"category",originalName:renamed,name:renamed,active:true});
+  await h.user("editor");
+  await h.act(draft);
+});
+
+test("signing dictionaries drive material metadata and BG-specific permissions", async (t) => {
+  const codes = "AD AE AF AG AI AL AM AO AR AT AU TH VN".split(" ");
+  const requests = [];
+  t.mock.method(globalThis,"fetch",async (url, init) => {
+    assert.equal(url.origin,"https://signing.invalid");
+    assert.equal(init.headers.token,"test-signing-token");
+    assert.equal(init.redirect,"error");
+    const key = url.pathname.split("/").at(-1);
+    requests.push(key);
+    const data = {
+      getChannelMainIndustry: ["System Integration"],
+      getAllCountries: codes.map(code=>({code,name:"Country " + code,oldcode:"legacy"})),
+      getPartnerType: url.searchParams.get("partnerType") === "2" ? [{code:"RDP",name:"RDP Partner"}] : [{code:"SUB",name:"ADP"}],
+    }[key];
+    assert(data);
+    return Response.json({status:"200",data});
+  });
+  const h = harness({ ...backend(), SIGNING_API_BASE_URL:"https://signing.invalid/partners-customer-service", SIGNING_API_TOKEN:"test-signing-token" });
+  assert.equal((await h.get("/api/admin/state")).status,403);
+  assert.equal(requests.length,0);
+  await h.user("editor");
+  const {admin} = await h.data();
+  assert.equal(admin.audienceCatalog.signingStatus,"connected");
+  assert.deepEqual(admin.audienceCatalog.industries,[{value:"System Integration",label:"System Integration"}]);
+  assert.deepEqual(admin.audienceCatalog.countries.map(x=>x.value),codes);
+  assert.deepEqual(admin.audienceCatalog.partnerTypesByBg,{
+    EBG:[{value:"RDP",label:"RDP Partner"}], SBG:[{value:"SUB",label:"ADP"}],
+  });
+  const base = admin.published.find(m=>m.id==="retail");
+  const scope = {role:"伙伴",bg:"EBG",region:"全部",country:["TH","VN"],channel:["RDP"]};
+  const save = {...base, op:"save", id:"", mid:base.id, defaultView:[scope], defaultDownload:[],
+    files:base.files.map(f=>({...f,inherit:true})), markets:codes, industry:"System Integration"};
+  await h.act({...save,industry:"Not in dictionary"},400);
+  await h.act({...save,defaultView:[{...scope,channel:["SUB"]}]},400);
+  await h.act(save);
+  const draft = (await h.data()).admin.drafts.find(d=>d.mid===base.id);
+  assert.deepEqual(draft.markets,codes);
+  assert.equal(draft.industry,"System Integration");
+  assert.deepEqual(draft.defaultView[0].country,["TH","VN"]);
+  assert.equal(requests.length,4);
+});
+
 test("signed-in partner search, indirect visibility, preview-only and isolation", async () => {
   const h = harness();
   const d = await h.data();
@@ -109,6 +233,42 @@ test("signed-in partner search, indirect visibility, preview-only and isolation"
     false,
   );
 });
+test("attachment ZIP includes only permitted originals and keeps duplicate names distinct", async () => {
+  const h = harness();
+  assert.equal((await h.get("/api/file-bundle?m=internal")).status, 404);
+  assert.equal((await h.get("/api/file-bundle?m=compare")).status, 403);
+  await h.user("editor");
+  const files = [];
+  for (const content of ["第一份", "第二份", "仅预览"]) {
+    const form = new FormData();
+    form.append("file", new Blob([content]), "同名.txt");
+    const upload = await h.get("/api/upload", form);
+    assert.equal(upload.status, 200);
+    files.push(await upload.json());
+  }
+  const view = [{role:"伙伴", bg:"EBG", region:"东南亚", country:["VN"], channel:["集成"]}];
+  await h.act({op:"save", title:"打包测试", summary:"附件下载", submit:true, bg:"EBG", cat:"园区网络", type:"客户案例",
+    defaultView:view, defaultDownload:view,
+    files:files.map((f, i) => ({id:f.id, inherit:i<2, view, download:i<2 ? view : [], usage:"伙伴学习"}))});
+  await h.user("reviewer");
+  const draft = (await h.data()).admin.drafts[0];
+  await h.act({op:"review", id:draft.id, approve:true});
+  await h.user("partnerVn");
+  const url = "/api/file-bundle?m=" + draft.mid;
+  const response = await h.get(url);
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("content-type"), "application/zip");
+  assert.match(decodeURIComponent(response.headers.get("content-disposition")), /打包测试\.zip$/);
+  assert.equal(response.headers.get("cache-control"), "private,no-store");
+  const archive = unzipSync(new Uint8Array(await response.arrayBuffer()));
+  assert.deepEqual(Object.keys(archive), ["同名.txt", "同名 (2).txt"]);
+  assert.deepEqual(Object.values(archive).map(bytes => strFromU8(bytes)), ["第一份", "第二份"]);
+  await h.user("editor");
+  await h.act({op:"withdraw", id:draft.mid, comment:"下架测试"});
+  await h.user("partnerVn");
+  assert.equal((await h.get(url)).status, 404);
+});
+
 test("request, upload, independent review, deduplicated delivery, withdrawal and revocation", async () => {
   const h = harness();
   await h.data();
@@ -225,8 +385,24 @@ test("released interface mounts and navigates the library, attachments, request 
   assert(doc.querySelector(".hero"));
   doc.querySelector(".card-name").click();
   await wait(10);
-  assert(doc.querySelector(".attachment"));
-  doc.querySelector(".xbtn").click();
+  assert.match(doc.querySelector(".attachment .grow small").textContent.trim(), /^[A-Z0-9]+(?: · \d+ KB)?$/);
+  const previewButton = doc.querySelector(".attachment .attachment-preview-btn");
+  assert(previewButton.querySelector("svg"));
+  assert.equal(previewButton.textContent.trim(), "");
+  assert.equal(previewButton.getAttribute("aria-label"), "在线预览");
+  assert.equal(doc.querySelector(".dialog .opportunity-picker"), null);
+  assert.match(doc.querySelector(".dialog").textContent, /加入清单/);
+  const actions = doc.querySelector(".dialog .action-row");
+  assert.doesNotMatch(actions.textContent, /联系支持/);
+  assert.match(actions.textContent, /反馈问题/);
+  const bundle = actions.querySelector(".attachment-bundle");
+  assert.match(bundle.textContent, /打包下载/);
+  assert.match(bundle.getAttribute("href"), /\/api\/file-bundle\?m=/);
+  assert.equal(actions.querySelector(".material-share-btn"), null);
+  const corner = doc.querySelector(".detail-corner-actions");
+  assert.equal(corner.querySelector(".material-share-btn"), null);
+  assert.equal(doc.querySelector("#material-share-panel"), null);
+  corner.querySelector('[aria-label="关闭"]').click();
   doc.querySelector(".request-banner button").click();
   await wait(10);
   assert(
@@ -250,9 +426,108 @@ test("released interface mounts and navigates the library, attachments, request 
   doc=internal.window.document;
   root=doc.querySelector("#app").__vue__;
   assert(doc.querySelector(".studio"));
+  const adminLocation = internal.window.location;
+  const adminHistory = internal.window.history;
+  const goHistory = async direction => {
+    const done = new Promise(resolve => internal.window.addEventListener("popstate", resolve, {once:true}));
+    adminHistory[direction]();
+    await done;
+    await root.$nextTick();
+  };
+  assert.equal(adminLocation.hash, "#/materials");
+  const tableStudio = doc.querySelector(".studio").__vue__;
+  tableStudio.edit();
+  tableStudio.$set(tableStudio.form, "coverId", "test-uploaded-cover");
+  await tableStudio.$nextTick();
+  const coverButton = [...doc.querySelectorAll('.studio form button')].find(b=>b.textContent.trim()==='移除自定义封面');
+  assert.equal(coverButton.type, 'button');
+  const builtinCover = tableStudio.form.img;
+  coverButton.click();
+  await tableStudio.$nextTick();
+  assert.equal(tableStudio.form.coverId, "");
+  assert.equal(tableStudio.form.img, builtinCover);
+  assert.equal(tableStudio.$refs.coverInput.value, "");
+  assert.equal(coverButton.isConnected, false);
+  assert.equal(tableStudio.view, "edit");
+  tableStudio.back();
+  await tableStudio.$nextTick();
+  const retailRow = tableStudio.a.published.find(m => m.id === "retail");
+  assert.equal(tableStudio.matchesState({...retailRow, published:true, reviewOn:""}, "待内容复核"), false);
+  assert.equal(tableStudio.matchesState({...retailRow, published:true, reviewOn:"2000-01-01"}, "待内容复核"), true);
+  const expiresBefore = retailRow.expires;
+  const today = new Date().toISOString().slice(0, 10);
+  tableStudio.$set(retailRow, "expires", today);
+  await tableStudio.$nextTick();
+  const materialsTable = doc.querySelector('[aria-label="资料管理列表"] table');
+  const headers = [...materialsTable.tHead.rows[0].cells].map(cell => cell.textContent.trim());
+  const row = [...materialsTable.tBodies[0].rows].find(row => row.cells[0].textContent.startsWith(retailRow.title));
+  assert.equal(row.cells[headers.indexOf("资料名称")].textContent.includes(today), false);
+  const expiryCell = row.cells[headers.indexOf("到期日期")];
+  assert.equal(expiryCell.firstChild.textContent.trim(), today);
+  assert.equal(expiryCell.querySelector("small").textContent, "即将到期");
+  retailRow.expires = "";
+  await tableStudio.$nextTick();
+  assert.equal(expiryCell.textContent.trim(), "长期有效");
+  retailRow.expires = expiresBefore;
+  await tableStudio.$nextTick();
+  [...row.querySelectorAll("button")].find(b => b.textContent.trim() === "查看").click();
+  await tableStudio.$nextTick();
+  assert.equal(adminLocation.hash, "#/materials/retail");
+  await goHistory("back");
+  assert(doc.querySelector('[aria-label="资料管理列表"]'));
+  await goHistory("forward");
+  assert.equal(adminLocation.hash, "#/materials/retail");
+  const reopened = new JSDOM(await (await adminGet('/')).text(), {url:adminLocation.href, runScripts:'outside-only', virtualConsole:vc});
+  reopened.window.fetch = w.fetch;
+  reopened.window.eval(await (await adminGet('/admin.js')).text());
+  try {
+    await wait(40);
+    assert.equal(reopened.window.document.querySelector('.material-detail dd').textContent, retailRow.title);
+    reopened.window.location.hash = '#/roles';
+    await wait(15);
+    assert.equal(reopened.window.location.hash, '#/materials');
+    assert.equal(reopened.window.document.querySelector('[aria-label="业务角色列表"]'), null);
+    reopened.window.location.hash = '#/materials/missing';
+    await wait(15);
+    assert.equal(reopened.window.location.hash, '#/materials');
+    assert.equal(reopened.window.document.querySelector('.material-detail'), null);
+  } finally {
+    reopened.window.close();
+  }
+  const detail = doc.querySelector(".material-detail");
+  assert.equal(detail.querySelector("h2").textContent, "查看资料");
+  assert.equal(detail.querySelector("dd").textContent, retailRow.title);
+  assert.equal(detail.querySelector(".form-cols dt").textContent, "资料类型");
+  assert.equal(detail.querySelectorAll(".file-edit").length, retailRow.files.length);
+  assert(detail.querySelector(".audience-panel"));
+  assert.match(detail.textContent, /流转记录/);
+  tableStudio.historyRows = [
+    {action:"审核发布 v1", name:"测试审核人", date:"2026-11-22T08:00:00Z", note:"审核通过", owner:"测试编辑", filenames:["资料.pdf"]},
+    {action:"终审通过，等待定时发布", name:"测试审核人", date:"2026-11-21T10:00:00Z", note:"2026-11-25T10:00:00Z"},
+    {action:"节点通过：产品审核", name:"测试审核人", date:"2026-11-21T09:00:00Z"},
+    {action:"提交审核", name:"测试编辑", date:"2026-11-21T08:00:00Z"},
+  ];
+  await tableStudio.$nextTick();
+  const events = [...detail.querySelectorAll(".history-timeline > li")];
+  assert.deepEqual(events.map(event => event.querySelector("strong").textContent), ["审核发布 v1", "终审通过，等待定时发布", "节点通过：产品审核", "提交审核"]);
+  assert.deepEqual(events.map(event => event.classList.contains("history-event-approved")), [true, true, false, false]);
+  assert.equal(events[0].querySelector("time").dateTime, "2026-11-22T08:00:00Z");
+  assert.match(events[0].textContent, /测试审核人.*审核通过.*资料\.pdf/s);
+  assert.equal(events[1].querySelector(".history-note, .history-files"), null);
+  assert.equal(events[1].querySelector("time").dateTime, "2026-11-21T10:00:00Z");
+  tableStudio.historyRows = [{action:"更新复核责任", name:"周宁", date:"2026-11-30T05:36:52Z", note:"周宁 · 2027-02-28"}];
+  await tableStudio.$nextTick();
+  assert.equal(detail.querySelector(".history-note").textContent, "周宁");
+  assert.equal(detail.querySelector(".history-timeline time").dateTime, "2026-11-30T05:36:52Z");
+  assert.doesNotMatch(detail.querySelector(".history-timeline").textContent, /2027-02-28/);
+  assert.equal(detail.querySelector("form,input,select,textarea,button"), null);
+  doc.querySelector(".studio-main > .text-btn").click();
+  await tableStudio.$nextTick();
+  assert(doc.querySelector('[aria-label="资料管理列表"]'));
   doc.querySelector(".studio-main .sec-head .btn").click();
   await wait(20);
   assert(doc.querySelector(".upload"));
+  assert.doesNotMatch(doc.querySelector("form.form").textContent, /产品型号|搜索别名|使用指南与证据/);
   const batchScope = doc.querySelector(".upload-scope");
   assert(batchScope);
   const inherit = batchScope.querySelector("input[type=checkbox]");
@@ -267,11 +542,21 @@ test("released interface mounts and navigates the library, attachments, request 
   const country = permissions.querySelector(".scope-picker");
   country.open = true;
   await wait(15);
-  const th = [...country.querySelectorAll("label")].find((el) => el.textContent.includes("泰国"));
+  const countrySearch = country.querySelector('input[type="search"]');
+  assert.equal(doc.activeElement, countrySearch);
+  countrySearch.value = "TH";
+  countrySearch.dispatchEvent(new internal.window.Event("input", { bubbles: true }));
+  await wait(5);
+  const options = [...country.querySelectorAll("label")];
+  assert(!options.some(el => el.textContent.includes("安道尔")));
+  const th = options.find(el => el.textContent.includes("泰国"));
   assert(th);
   th.querySelector("input").click();
   await wait(5);
   assert.equal(country.querySelector("summary").textContent.trim(),"泰国");
+  countrySearch.dispatchEvent(new internal.window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  assert.equal(country.open, false);
+  assert.equal(doc.activeElement, country.querySelector("summary"));
   const add = [...permissions.querySelectorAll("button")].find((b) => b.textContent.includes("添加授权组"));
   add.click();
   await wait(5);
@@ -289,13 +574,207 @@ test("released interface mounts and navigates the library, attachments, request 
   const reviewStudio = doc.querySelector(".studio").__vue__;
   const draft = reviewStudio.a.drafts.find((d) => d.mid === base.id);
   assert(draft);
-  reviewStudio.inspect(draft);
-  await wait(5);
-  const scopeText = doc.querySelector(".review-scope").textContent;
+  const approvalHash = '#/publication-review/' + encodeURIComponent(draft.id);
+  adminHistory.replaceState(null, '', '/?review=' + encodeURIComponent(draft.id));
+  internal.window.dispatchEvent(new internal.window.PopStateEvent("popstate"));
+  await root.$nextTick();
+  assert.equal(adminLocation.hash, approvalHash);
+  assert.equal(adminLocation.search, '');
+  const reviewDetail = doc.querySelector('.material-detail');
+  assert.equal(reviewDetail.querySelector('h2').textContent.trim(), '发布审核');
+  const displayedFields = [...reviewDetail.querySelectorAll(':scope > dl dt')].map(dt=>dt.textContent.trim());
+  assert.deepEqual(displayedFields.slice(0,2), ['资料名称','简介']);
+  assert(displayedFields.includes('有效期') && displayedFields.includes('下次内容复核'));
+  assert(reviewDetail.querySelector('.detail-cover'));
+  assert(reviewDetail.querySelector('.file-edit summary'));
+  assert(reviewDetail.querySelector('.material-history'));
+  assert.match(reviewDetail.querySelector('[aria-labelledby="approval-detail-title"]').textContent, /退回修改/);
+  const scopeText = reviewDetail.querySelector(".review-scope").textContent;
   assert.match(scopeText,/新增授权组.*国家 泰国 · 伙伴类型 经销商/);
   assert.match(scopeText,/移除授权组.*国家 全部/);
+  // jsdom does not implement native dialog methods; the browser handles focus and modality.
+  const dialogProto = internal.window.HTMLDialogElement.prototype;
+  dialogProto.showModal = function () { this.open = true; };
+  dialogProto.close = function () { this.open = false; };
+  await root.profile("admin");
+  await wait(20);
+  const staffMenu = label => [...doc.querySelectorAll(".rail button")].find(b => b.textContent.trim() === label);
+  staffMenu("用户管理").click();
+  await wait(10);
+  assert.equal(adminLocation.hash, '#/users');
+  const userList = doc.querySelector('[aria-label="用户列表"]');
+  assert.deepEqual([...userList.querySelectorAll('thead th')].map(th => th.textContent),
+    ['姓名', '工号', '锐捷邮箱', '组织', '状态', '业务范围（BG）', '角色', '操作']);
+  const staffRow = userList.querySelector('[aria-label="查看授权：周宁"]').closest('tr');
+  assert.equal(staffRow.cells[1].textContent, '—');
+  assert.equal(staffRow.cells[2].textContent, '—');
+  assert.equal(staffRow.cells[5].textContent.trim(), 'EBG');
+  assert.equal(staffRow.cells[6].textContent.trim(), '内容编辑');
+  assert.equal(userList.querySelector('[aria-label="查看授权：林悦"], [aria-label="查看授权：越南集成商"]'), null);
+  const userSearch = doc.querySelector('.system-admin input');
+  const searchFor = async text => {
+    userSearch.value = text;
+    userSearch.dispatchEvent(new internal.window.Event("input", { bubbles: true }));
+    await wait(10);
+  };
+  await searchFor("林悦");
+  assert.match(doc.querySelector(".system-admin .empty").textContent, /没有匹配的用户/);
+  await searchFor("周宁");
+  doc.querySelector('[aria-label="查看授权：周宁"]').click();
+  await wait(10);
+  const assignableRoles = doc.querySelector('.user-role-grid[aria-label="可分配角色"]');
+  assert(assignableRoles.querySelector('input[value="editor"]').checked);
+  assert(assignableRoles.querySelectorAll('label.tick > input[type="checkbox"]').length >= 3);
+  assert.match(doc.querySelector(".system-admin .action-row .red").textContent, /保存授权/);
+  staffMenu("分类与类型").click();
+  await wait(10);
+  assert.equal(doc.querySelector(".catalog-dialog"), null);
+  doc.querySelector(".admin-table tbody button").click();
+  await wait(10);
+  let dialog = doc.querySelector(".catalog-dialog[open]");
+  assert(dialog);
+  assert.equal(dialog.querySelector("input").value, doc.querySelector(".admin-table tbody th").textContent.trim());
+  dialog.querySelector("button[type=button]").click();
+  await wait(10);
+  assert.equal(doc.querySelector(".catalog-dialog"), null);
+  doc.querySelector(".catalog-toolbar button").click();
+  await wait(10);
+  dialog = doc.querySelector(".catalog-dialog[open]");
+  const input = dialog.querySelector("input");
+  assert.equal(input.value, "");
+  input.value = "弹窗测试资料类型";
+  input.dispatchEvent(new internal.window.Event("input", { bubbles: true }));
+  dialog.querySelector("button[type=submit]").click();
+  await wait(30);
+  assert.equal(doc.querySelector(".catalog-dialog"), null);
+  assert.match(doc.querySelector(".admin-table tbody").textContent, /弹窗测试资料类型/);
+  const tabs = [...doc.querySelectorAll(".catalog-tabs [role=tab]")];
+  assert.deepEqual(tabs.map(t=>t.textContent.trim()), ["资料类型","分类","产品","方案"]);
+  const panel = tab=>doc.getElementById(tab.getAttribute("aria-controls"));
+  assert.equal(tabs[0].getAttribute("aria-selected"),"true");
+  tabs[0].dispatchEvent(new internal.window.KeyboardEvent("keydown", { key:"ArrowRight", bubbles:true }));
+  await root.$nextTick();
+  assert.equal(doc.activeElement,tabs[1]);
+  assert.equal(panel(tabs[0]).style.display,"none");
+  assert.match(panel(tabs[1]).textContent,/园区网络/);
+  for (const tab of tabs.slice(2)) {
+    tab.click();
+    await root.$nextTick();
+    assert.equal(tab.getAttribute("aria-selected"),"true");
+    assert.notEqual(panel(tab).style.display,"none");
+    panel(tab).querySelector(".catalog-toolbar button").click();
+    await root.$nextTick();
+    dialog = doc.querySelector(".catalog-dialog[open]");
+    assert.equal(dialog.querySelector("h2").textContent.trim(),"新增"+tab.textContent.trim());
+    assert.equal(dialog.querySelector("select"),null);
+    const name = "测试"+tab.textContent.trim();
+    const note = dialog.querySelector("textarea");
+    note.value = "目录说明示例";
+    note.dispatchEvent(new internal.window.Event("input", { bubbles:true }));
+    const field = dialog.querySelector("input");
+    field.value = name;
+    field.dispatchEvent(new internal.window.Event("input", { bubbles:true }));
+    dialog.querySelector("button[type=submit]").click();
+    await wait(30);
+    assert.equal(doc.querySelector(".catalog-dialog"),null);
+    assert.equal(panel(tab).querySelector("tbody th").textContent.trim(),name);
+    assert.match(panel(tab).querySelector("tbody").textContent,/目录说明示例/);
+    panel(tab).querySelector("tbody button").click();
+    await root.$nextTick();
+    dialog = doc.querySelector(".catalog-dialog[open]");
+    assert.equal(dialog.querySelector("textarea").value,"目录说明示例");
+    const renamed = dialog.querySelector("input");
+    renamed.value = name + "新版";
+    renamed.dispatchEvent(new internal.window.Event("input",{bubbles:true}));
+    dialog.querySelector("button[type=submit]").click();
+    await wait(30);
+    assert.equal(panel(tab).querySelectorAll("tbody tr").length,1);
+    assert.equal(panel(tab).querySelector("tbody th").textContent.trim(),name+"新版");
+    for (const status of ["停用","启用"]) {
+      panel(tab).querySelectorAll("tbody button")[1].click();
+      await wait(30);
+      assert.equal(panel(tab).querySelector("tbody .badge").textContent.trim(),status);
+    }
+  }
+  const rail = [...doc.querySelectorAll('.rail button')];
+  assert(!rail.some(b=>b.textContent.trim()==='菜单权限'));
+  rail.find(b=>b.textContent.trim()==='角色管理').click();
+  await root.$nextTick();
+  [...doc.querySelectorAll('.system-admin button')].find(b=>b.textContent.trim()==='新建业务角色').click();
+  await root.$nextTick();
+  const roleForm = doc.querySelector('.system-admin form');
+  const roleName = roleForm.querySelector('input[required]');
+  roleName.value = '浏览器测试角色';
+  roleName.dispatchEvent(new internal.window.Event('input', {bubbles:true}));
+  const menuInputs = [...roleForm.querySelectorAll('.role-menu-option input')];
+  const allMenus = roleForm.querySelector('[data-role-menu-bulk="all"]');
+  const firstGroup = roleForm.querySelector('[data-role-menu-bulk="group"]');
+  const groupInputs = [...firstGroup.closest('fieldset').querySelectorAll('.role-menu-option input')];
+  const materialsMenu = roleForm.querySelector('input[value="materials"]');
+  allMenus.click();
+  await root.$nextTick();
+  assert(menuInputs.every(input => input.checked));
+  assert.match(allMenus.textContent, /取消全部菜单/);
+  allMenus.click();
+  await root.$nextTick();
+  assert(menuInputs.every(input => !input.checked));
+  materialsMenu.click();
+  await root.$nextTick();
+  firstGroup.click();
+  await root.$nextTick();
+  assert(groupInputs.every(input => input.checked));
+  assert(materialsMenu.checked);
+  firstGroup.click();
+  await root.$nextTick();
+  assert(groupInputs.every(input => !input.checked));
+  assert(materialsMenu.checked);
+  firstGroup.click();
+  await root.$nextTick();
+  roleForm.querySelector('.action-row button').click();
+  await wait(30);
+  const saved = [...doc.querySelectorAll('.system-admin tbody tr')].find(row=>row.textContent.includes('浏览器测试角色'));
+  assert(saved);
+  assert.match(saved.textContent,/资料管理/);
+  saved.querySelector('button').click();
+  await root.$nextTick();
+  assert.equal(doc.querySelector('.system-admin input[value="materials"]').checked,true);
+  assert.equal(doc.querySelector('.system-admin input[value="gaps"]').checked,false);
+  assert(groupInputs.every(input => doc.querySelector(`.system-admin input[value="${input.value}"]`).checked));
+  [...doc.querySelectorAll('.system-admin button')].find(b=>b.textContent.trim()==='返回角色列表').click();
+  await root.$nextTick();
+  doc.querySelector('button[aria-label="查看角色：内容编辑"]').click();
+  await root.$nextTick();
+  const builtinForm = doc.querySelector('.system-admin form');
+  assert.doesNotMatch(builtinForm.textContent, /改为按菜单授权/);
+  assert.equal(builtinForm.querySelector('input[required]').disabled,false);
+  const menu = builtinForm.querySelector('input[value="catalog"]');
+  assert.equal(menu.matches(':disabled'),false);
+  menu.click();
+  await root.$nextTick();
+  builtinForm.querySelector('.action-row button').click();
+  await wait(30);
+  doc.querySelector('button[aria-label="查看角色：内容编辑"]').click();
+  await root.$nextTick();
+  assert.equal(doc.querySelector('.system-admin input[value="catalog"]').checked,true);
   assert.deepEqual(errs, []);
   internal.window.close();
+});
+
+test("attachment upload accepts exactly 50 MB and rejects larger files", async () => {
+  const h = harness();
+  await h.user("editor");
+  const limit = 50 * 1024 * 1024;
+  const upload = size => {
+    const form = new FormData();
+    form.append("file", new Blob([Buffer.alloc(size, 65)], {type:"text/plain"}), "boundary.txt");
+    return h.get("/api/upload", form);
+  };
+  const accepted = await upload(limit);
+  assert.equal(accepted.status, 200, await accepted.clone().text());
+  assert((await accepted.json()).id);
+  const rejected = await upload(limit + 1);
+  assert.equal(rejected.status, 413);
+  assert.match(await rejected.text(), /50 MB/);
 });
 
 test("Chinese PDF, Office, image and text originals generate controlled previews", async () => {
@@ -1061,8 +1540,14 @@ test("target account preview, search context, merged delivery, opportunity versi
   assert.equal(report.terms[0].count,1);assert(report.demand.some(x=>x.label.includes("TH · 经销")));
   await h.act({op:"contentReview",id:m.id,version:m.version,ownerId:"reviewer",reviewOn:"2033-10-01",confirm:true});
   await h.act({op:"contentReview",id:m.id,version:m.version,ownerId:"editor",reviewOn:"2033-10-05"},409);
-  await h.act({...save,req:"",mid:m.id});
+  const {reviewOn: omitted, ...withoutReviewDate}=save;
+  await h.act({...withoutReviewDate,title:"未安排复核的草稿",req:"",deliveryFiles:[],submit:false});
+  assert.equal((await h.data()).admin.drafts.find(d=>d.title==="未安排复核的草稿").reviewOn, "");
+  await h.act({op:"contentReview",id:m.id,version:m.version,reviewRevision:1,ownerId:"reviewer",reviewOn:"",confirm:true});
+  assert.equal((await h.data()).admin.published.find(x=>x.id===m.id).reviewOn, "");
+  await h.act({...save,req:"",mid:m.id,reviewOn:""});
   const next=(await h.data()).admin.drafts[0];
+  assert.equal(next.reviewOn, "");
   await h.user("reviewer");await h.act({op:"review",id:next.id,approve:true});
   await h.user("partner");
   assert.equal((await h.data()).opportunities[0].items[0].status,"已换版");
@@ -1113,10 +1598,13 @@ test("paged PDF preview isolates the selected visual page and rechecks attachmen
   const form = new FormData();
   form.append("file", new Blob([original]), "two-pages.pdf");
   const file = await (await h.get("/api/upload", form)).json();
+  const textForm = new FormData();
+  textForm.append("file", new Blob(["第二份附件内容"]), "preview-next.txt");
+  const nextFile = await (await h.get("/api/upload", textForm)).json();
   const rules = [{ role: "伙伴", bg: "EBG", region: "东南亚", country: ["VN"], channel: ["集成"] }];
   await h.act({ op: "save", title: "图文预览", summary: "两页", submit: true, bg: "EBG",
     cat: "园区网络", type: "客户案例", defaultView: rules, defaultDownload: [],
-    files: [{ id: file.id, inherit: true, usage: "伙伴学习" }] });
+    files: [file, nextFile].map(f => ({ id: f.id, inherit: true, usage: "伙伴学习" })) });
   await h.user("reviewer");
   const draft = (await h.data()).admin.drafts[0];
   const draftPreview = "/api/file?draft=1&m=" + draft.id + "&f=" + file.id + "&mode=layout";
@@ -1134,6 +1622,86 @@ test("paged PDF preview isolates the selected visual page and rechecks attachmen
   assert.equal(derived.getTitle(), undefined);
   assert(!derived.catalog.toString().includes("Names"));
   assert(!derived.context.enumerateIndirectObjects().some(([,object]) => object.toString().includes("Private review note")));
+
+  const dom = new JSDOM(await (await h.get("/")).text(), { url: "https://local.test", runScripts: "outside-only", pretendToBeVisual: true });
+  try {
+    const w = dom.window, doc = w.document;
+    w.scrollTo = () => {};
+    w.fetch = (url, opts = {}) => h.get(url, opts.body ? JSON.parse(opts.body) : undefined);
+    w.eval(await (await h.get("/app.js")).text());
+    const root = doc.querySelector("#app").__vue__;
+    const renders = [];
+    // JSDOM has no PDF worker or canvas renderer; exercise the real queue and
+    // cache with a deterministic page bitmap at the rendering boundary.
+    root.constructor.options.components["document-preview"].options.methods.renderPage = async number => {
+      renders.push(number);
+      const bitmap = doc.createElement("canvas");
+      bitmap.width = 320; bitmap.height = 480;
+      return bitmap;
+    };
+    w.HTMLCanvasElement.prototype.getContext = () => ({drawImage(){}, fillRect(){}});
+    w.HTMLCanvasElement.prototype.toDataURL = () => "data:image/jpeg;base64,AA==";
+    for (let i = 0; i < 50 && !root.d; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    root.open(root.d.materials.find(m => m.id === draft.mid));
+    await root.$nextTick();
+    assert.equal(doc.querySelector(".attachment .download"), null);
+    doc.querySelector(".attachment-preview-btn").click();
+    for (let i = 0; i < 50 && root.preview.loading; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    const reader = doc.querySelector(".attachment-reader");
+    const viewer = reader.querySelector(".document-preview").__vue__;
+    assert.equal(viewer.count, 2);
+    const toolbar = reader.querySelector(".preview-toolbar");
+    assert(toolbar.querySelector(".preview-file-nav select"));
+    assert(toolbar.querySelector(".preview-tools .preview-page-input"));
+    for (let i = 0; i < 50 && !viewer.pageCache.has(2); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.deepEqual(renders, [1, 2], "the next page is prepared before navigation");
+    assert.equal(reader.querySelectorAll(".preview-thumbnails img").length, 2);
+    const scroller = reader.querySelector(".preview-continuous");
+    const sheets = [...scroller.querySelectorAll(".preview-sheet")];
+    assert.equal(sheets.length, 2, "all pages are in the same scroll area");
+    Object.defineProperties(scroller, {clientHeight:{value:400}, scrollHeight:{value:1200}});
+    scroller.getBoundingClientRect = () => ({top:100});
+    sheets.forEach((sheet, i) => {
+      sheet.getBoundingClientRect = () => ({top:100+i*600-scroller.scrollTop, bottom:700+i*600-scroller.scrollTop});
+    });
+    scroller.scrollTop = 600;
+    scroller.dispatchEvent(new w.Event("scroll"));
+    await new Promise(resolve => w.requestAnimationFrame(resolve));
+    await root.$nextTick();
+    assert.equal(viewer.page, 2, "scrolling advances the selected page");
+    assert.equal(reader.querySelector(".preview-thumbnails [aria-current]").textContent.trim(), "2");
+    assert.deepEqual(renders, [1, 2]);
+    const fullscreen = reader.querySelector(".attachment-reader-actions button");
+    fullscreen.click();
+    await root.$nextTick();
+    assert(reader.classList.contains("attachment-reader-expanded"));
+    const jump = reader.querySelector(".preview-page-input");
+    jump.value = "2";
+    jump.dispatchEvent(new w.Event("input", { bubbles: true }));
+    jump.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    await root.$nextTick();
+    assert.equal(new URL(viewer.src).searchParams.get("page"), "2");
+    assert(reader.querySelector('[aria-label="下一页"]').disabled);
+    w.dispatchEvent(new w.KeyboardEvent("keydown", {key:"Escape"}));
+    await root.$nextTick();
+    assert(!reader.classList.contains("attachment-reader-expanded"));
+    assert.equal(viewer.page, 2);
+    reader.querySelector('.preview-thumbnails button[aria-label="页码 1"]').click();
+    await root.$nextTick();
+    assert.equal(viewer.page, 1);
+    assert.deepEqual(renders, [1, 2], "cached pages are not rendered again");
+    reader.querySelector(".preview-file-nav button:last-child").click();
+    for (let i = 0; i < 50 && root.preview.loading; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(doc.querySelector(".attachment-reader"), reader);
+    assert.match(reader.querySelector(".preview-text").textContent, /第二份附件内容/);
+    assert(reader.querySelector(".preview-file-nav button:last-child").disabled);
+    reader.querySelector(".attachment-reader-title button").click();
+    await root.$nextTick();
+    await root.$nextTick();
+    assert.equal(doc.activeElement, doc.querySelectorAll(".attachment-preview-btn")[1]);
+  } finally {
+    dom.window.close();
+  }
   await h.user("partner");
   assert.equal((await h.get(layout + "&page=2")).status, 404);
   await h.user("editor");
@@ -1212,6 +1780,50 @@ test("anonymous customer links pin selected files and enforce live rights for ev
     return (await h.data()).shares.find(x=>x.id===id);
   };
   const link=await make({downloads:[first.id]});
+  const before=(await h.data()).shares.length;
+  const dom=new JSDOM(await (await h.get("/")).text(), {url:"https://local.test/#/material/"+mid,runScripts:"outside-only"});
+  const w=dom.window;
+  let submission, posts=0, copied;
+  w.scrollTo=()=>{};
+  w.fetch=(path,options={})=>{
+    const body=options.body && JSON.parse(options.body);
+    if (path==="/api/shares") { submission=body; posts++; }
+    return h.get(path,body);
+  };
+  Object.defineProperty(w.navigator,"clipboard",{value:{writeText:async text=>{copied=text;}}});
+  try {
+    w.eval(await (await h.get("/app.js")).text());
+    const waitFor=async selector=>{
+      for(let i=0;i<30;i++){
+        const element=w.document.querySelector(selector);
+        if(element) return element;
+        await new Promise(resolve=>setTimeout(resolve,10));
+      }
+      assert.fail("Missing element: "+selector);
+    };
+    const button=await waitFor(".material-share-btn");
+    assert.equal(button.textContent.trim(), "");
+    assert.equal(button.getAttribute("aria-label"), "分享给客户");
+    button.click();button.click();
+    const url=await waitFor("#material-share-url");
+    assert.equal(posts,1);
+    assert.deepEqual(submission,{mid,version:1,files:[first.id,annex.id],downloads:[],days:7});
+    assert.equal(w.document.querySelectorAll("#material-share-panel input[type=checkbox], #material-share-panel select").length,0);
+    const copy=w.document.querySelector(".material-share-copy button");
+    copy.click();
+    assert.equal(copied,url.value);
+    assert.match(url.value,/^https:\/\/customer\.test\/s\/[\w-]{43}$/);
+    w.navigator.clipboard.writeText=async()=>{throw new Error("Clipboard blocked");};
+    copy.click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(w.document.activeElement,url);
+    assert.equal(url.selectionEnd,url.value.length);
+    assert.equal((await guest(url.value)).status,200);
+    assert.equal((await guest(url.value+"?mode=download&f="+first.id)).status,403);
+    const shares=(await h.data()).shares;
+    assert.equal(shares.length,before+1);
+    assert.equal(shares.find(x=>x.path===url.value).expiresAt,new Date(start+7*86400000).toISOString());
+  } finally {w.close();}
   const previewOnly=await make();
   const view=(record,mode="info",fid="")=>guest(record.path+"?mode="+mode+"&f="+fid);
   assert.equal((await guest(link.path)).status,200);

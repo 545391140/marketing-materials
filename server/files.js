@@ -2,6 +2,7 @@ import { decompress } from "fzstd";
 import cmaps from "partner:pdf-cmaps";
 import { unzipSync, strFromU8 } from "fflate";
 import { need } from "./access.js";
+import { MAX_UPLOAD_BYTES, UPLOAD_SIZE_MESSAGE } from "../shared/upload.js";
 import jpeg from "jpeg-js";
 import { decode, encode } from "fast-png";
 import { extractText, getDocumentProxy } from "unpdf";
@@ -25,9 +26,9 @@ export const mimes = {
 };
 export async function inspect(bytes, ext) {
   need(
-    bytes.length > 0 && bytes.length <= 8 * 1024 * 1024,
+    bytes.length > 0 && bytes.length <= MAX_UPLOAD_BYTES,
     413,
-    "附件须小于 8 MB",
+    bytes.length ? UPLOAD_SIZE_MESSAGE : "附件不能为空",
   );
   need(mimes[ext], 415, "支持 PDF、DOCX、PPTX、TXT、JPG、PNG");
   if (ext === "txt") {

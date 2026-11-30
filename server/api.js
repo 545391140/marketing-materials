@@ -5,13 +5,15 @@ import { has, any, materialCaps } from "../shared/permissions.js";
 import { gapReport } from "./operations.js";
 import { diagnose, audiencePreview } from "./system.js";
 import { identity, bindPc, readState, update } from "./db.js";
-import { audienceCatalog } from "./audience-catalog.js";
+import { audienceCatalog, signingCatalog } from "./audience-catalog.js";
 import { uid, need, staff, visible, manages, fileAllowed, active, validRules, subset } from "./access.js";
 import { snapshot, change, materialHistory, releaseDue } from "./service.js";
 import { profiles } from "./seed.js";
 import { inspect, mimes, readPdfResource } from "./files.js";
+import { MAX_UPLOAD_BODY, MAX_UPLOAD_BYTES, UPLOAD_SIZE_MESSAGE } from "../shared/upload.js";
 import { layoutPreview } from "./layout-preview.js";
 import pdfs from "./sample-pdf.json";
+import { Zip, ZipPassThrough } from "fflate";
 const json = (v, status = 200) =>
   new Response(JSON.stringify(v), {
     status,
@@ -34,6 +36,54 @@ async function originalBody(env,f) {
   const o=await env.BUCKET.get(f.original);
   need(o,404,"附件不可用");
   return o.body;
+}
+function archiveName(value, fallback) {
+  return String(value || "").replace(/[\x00-\x1f\x7f<>:"/\\|?*]/g, "_")
+    .trim().replace(/^[. ]+|[. ]+$/g, "") || fallback;
+}
+function attachmentArchive(env, files) {
+  const chunks = [], used = new Set();
+  const zip = new Zip((error, data) => {
+    if (error) throw error;
+    if (data.length) chunks.push(data);
+  });
+  async function* generate() {
+    for (const f of files) {
+      const base = archiveName(f.name, "attachment");
+      const dot = base.lastIndexOf(".");
+      const stem = dot > 0 ? base.slice(0, dot) : base, ext = dot > 0 ? base.slice(dot) : "";
+      let name = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(base) ? "_" + base : base;
+      for (let i = 2; used.has(name.toLowerCase()); i++) name = `${stem} (${i})${ext}`;
+      used.add(name.toLowerCase());
+      const body = await originalBody(env, f);
+      const entry = new ZipPassThrough(name);
+      zip.add(entry);
+      const reader = new Response(body).body?.getReader();
+      try {
+        if (reader) {
+          while (true) {
+            const { value, done } = await reader.read();
+            if (done) break;
+            entry.push(value);
+            yield* chunks.splice(0);
+          }
+        }
+      } finally { await reader?.cancel().catch(() => {}); }
+      entry.push(new Uint8Array(), true);
+      yield* chunks.splice(0);
+    }
+    zip.end();
+    yield* chunks.splice(0);
+  }
+  const iterator = generate();
+  return new ReadableStream({
+    async pull(controller) {
+      const { value, done } = await iterator.next();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel() { return iterator.return(); },
+  });
 }
 async function previewResponse(env,ns,f,url,mode) {
   if (mode === "layout") {
@@ -114,6 +164,10 @@ export async function api(req, env) {
     const scoped=(s)=>({...ctx,u:sessionUser(s,raw,ctx,env),raw});
     ctx=scoped(stored.s);
     const u=ctx.u;
+    if (staff(u) && ((req.method === "GET" && ["/api/state", "/api/admin/state"].includes(path)) ||
+      (req.method === "POST" && path === "/api/upload"))) {
+      ctx.signingCatalog = await signingCatalog(env);
+    }
     let response;
     if (req.method === "POST" && path === "/api/identity/bind") {
       await bindPc(req,env,ctx);
@@ -148,7 +202,7 @@ export async function api(req, env) {
       response = json({ ok: true });
       setCookie(response, "material_profile", id, url);
     } else if (req.method === "GET" && path === "/api/admin/gaps") {
-      need(any(u,["demand","audit"]),403,"无权查看运营报表");
+      need(has(u,"gaps"),403,"无权查看运营报表");
       response=json(gapReport(stored.s,ctx,env));
     } else if (req.method === "POST" && path === "/api/admin/audience-preview") {
       response=json(await audiencePreview(stored.s,ctx,env,await req.json()));
@@ -167,14 +221,15 @@ export async function api(req, env) {
       response=json(await createLink(env,ctx,scoped,await req.json()));
     } else if (req.method === "POST" && path === "/api/actions") {
       const a = await req.json();
+      if (a?.op === "save" && has(u,"edit")) ctx.signingCatalog = await signingCatalog(env);
       const result=await update(env, ns, (s) => change(s, scoped(s), env, a));
       response=json(result?.blocked ? {ok:false, ...result} : {ok:true});
     } else if (req.method === "POST" && path === "/api/upload") {
       need(has(u,"edit"), 403, "无上传权限");
       need(
-        +(req.headers.get("content-length") || 0) <= 8450000,
+        +(req.headers.get("content-length") || 0) <= MAX_UPLOAD_BODY,
         413,
-        "附件须小于 8 MB",
+        UPLOAD_SIZE_MESSAGE,
       );
       const form = await req.formData();
       const file = form.get("file");
@@ -201,9 +256,15 @@ export async function api(req, env) {
         permissions = { inherit: scope.inherit, view, download };
       }
       need(
-        file && typeof file.name === "string" && file.size <= 8388608,
+        file && typeof file.name === "string",
         400,
-        "请选择 8 MB 以内的文件",
+        "请选择文件",
+      );
+      need(file.size > 0, 400, "附件不能为空");
+      need(
+        file.size <= MAX_UPLOAD_BYTES,
+        413,
+        UPLOAD_SIZE_MESSAGE,
       );
       const name = file.name.replace(/[\r\n\/\\]/g, "_").slice(0, 180),
         ext = name.split(".").pop().toLowerCase(),
@@ -271,6 +332,28 @@ export async function api(req, env) {
       const font = readPdfResource(filename);
       need(font, 404, "字体资源不可用");
       response = new Response(font, {headers:{"content-type":"application/octet-stream"}});
+    } else if (req.method === "GET" && path === "/api/file-bundle") {
+      const mid = url.searchParams.get("m");
+      const { s } = stored;
+      const m = s.materials.find(x => x.id === mid);
+      need(m && visible(m, u, s.materials), 404, "资料不可用");
+      const allowed = (account, f) => fileAllowed(account, f.view, "browse") && fileAllowed(account, f.download, "download");
+      const files = m.files.filter(f => allowed(u, f));
+      need(files.length, 403, "没有可下载的附件");
+      await update(env, ns, state => {
+        const current = state.materials.find(x => x.id === mid);
+        const account = scoped(state).u;
+        need(current && current.version === m.version && visible(current, account, state.materials), 404, "资料不可用");
+        const date = new Date().toISOString();
+        for (const f of files) {
+          const latest = current.files.find(x => x.id === f.id);
+          need(latest && allowed(account, latest), 403, "没有下载权限");
+          state.audit.unshift({downloadMid:mid, version:m.version, userId:account.id,
+            name:account.name, actorId:account.actorId || account.id, companyId:account.companyId,
+            source:ctx.source, bg:current.bg, action:"下载附件", id:f.id, date});
+        }
+      });
+      response = fileResp(attachmentArchive(env, files), "application/zip", archiveName(m.title, "attachments") + ".zip", true);
     } else if (req.method === "GET" && path === "/api/file") {
       const { s } = stored,
         mid = url.searchParams.get("m"),

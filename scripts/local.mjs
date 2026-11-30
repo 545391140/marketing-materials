@@ -1,8 +1,11 @@
 import http from "node:http";
+import { pipeline } from "node:stream/promises";
+import { Readable } from "node:stream";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { localWorkspace } from "./local-workspace.mjs";
+import { MAX_UPLOAD_BODY, UPLOAD_SIZE_MESSAGE } from "../shared/upload.js";
 import worker from "../dist/server/index.js";
 import customerWorker from "../dist/customer/index.js";
 import adminWorker from "../dist/admin/index.js";
@@ -79,12 +82,15 @@ function serve(handler, listenPort, env) {
   return http
     .createServer(async (req, res) => {
       try {
+        const isUpload = req.method === "POST" && req.url?.split("?")[0] === "/api/upload";
+        const bodyLimit = isUpload ? MAX_UPLOAD_BODY : 8450000;
         const parts = [];
         let size = 0;
         for await (const chunk of req) {
           size += chunk.length;
-          if (size > 8450000) {
-            res.writeHead(413).end();
+          if (size > bodyLimit) {
+            res.writeHead(413, { "content-type": "application/json; charset=utf-8" })
+              .end(JSON.stringify({ error: isUpload ? UPLOAD_SIZE_MESSAGE : "请求内容过大" }));
             return;
           }
           parts.push(chunk);
@@ -102,7 +108,9 @@ function serve(handler, listenPort, env) {
         if (out.headers.getSetCookie().length)
           h["set-cookie"] = out.headers.getSetCookie();
         res.writeHead(out.status, h);
-        res.end(Buffer.from(await out.arrayBuffer()));
+        if (out.body && out.headers.get("content-type") === "application/zip") {
+          await pipeline(Readable.fromWeb(out.body), res);
+        } else res.end(Buffer.from(await out.arrayBuffer()));
       } catch {
         if (!res.headersSent) res.writeHead(500);
         res.end();

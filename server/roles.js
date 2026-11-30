@@ -1,8 +1,22 @@
-import { permissions, front, builtins, has } from "../shared/permissions.js";
+import { front, builtins, has, capsForMenus, legacyCaps, legacyMenus, roleMenuCatalog } from "../shared/permissions.js";
 import { need } from "./access.js";
 import { profiles } from "./seed.js";
 
-export const roleList = (s) => [...builtins, ...(s.businessRoles || [])];
+export const roleList = (s) => {
+  const saved = new Map((s.businessRoles || []).map(r => [r.id, r]));
+  const roles = builtins.map(r => {
+    const result = {...r, ...saved.get(r.id), builtin: true};
+    saved.delete(r.id);
+    return result;
+  });
+  return [...roles, ...saved.values()].map(r => ({
+    ...r,
+    version: r.version ?? 0,
+    menuIds: r.menuIds ?? legacyMenus(r.caps),
+    legacy: !Array.isArray(r.menuIds),
+    caps: Array.isArray(r.menuIds) ? capsForMenus(r.menuIds) : legacyCaps(r.caps),
+  }));
+};
 export const people = (s, ctx) =>
   ctx.demo ? Object.values(profiles) : s.directory || [];
 export function isRoot(person, ctx, env) {
@@ -30,26 +44,16 @@ export function effective(s, person, ctx, env) {
   const catalog = roleList(s);
   const scopes = [...new Set(person.grants.map((g) => g.bg))].map((bg) => {
     const ids = record?.byBg.find((b) => b.bg === bg)?.ids || base;
+    const roles = catalog.filter((r) => ids.includes(r.id));
     const caps = root
-      ? [
-          ...front,
-          "read",
-          "roles",
-          "users",
-          "diagnose",
-          "audit",
-          "flow",
-          "catalog",
-        ]
-      : [
-          ...new Set(
-            catalog.filter((r) => ids.includes(r.id)).flatMap((r) => r.caps)
-          ),
-        ].filter(
-          (k) =>
-            (person.role !== "partner" || front.includes(k)) && k !== "roles"
+      ? legacyCaps([...front, "read", "roles", "users", "diagnose", "audit", "flow", "catalog"])
+      : [...new Set(roles.flatMap((r) => r.caps))].filter(
+          (k) => (person.role !== "partner" || front.includes(k)) && k !== "roles"
         );
-    return { bg, ids, caps };
+    const menuIds = root ? [...legacyMenus(caps), "roles"] : [...new Set(roles.flatMap(r => r.menuIds))]
+      .filter(id => roleMenuCatalog.get(id)?.[2].some(k => caps.includes(k)) &&
+        (person.role !== "partner" || roleMenuCatalog.get(id)[2].every(k => front.includes(k))));
+    return { bg, ids, caps, menuIds };
   });
   return { ...person, scopes, root };
 }
@@ -82,5 +86,5 @@ export function permittedUser(u, key) {
 export function sessionUser(s, person, ctx, env) {
   const u = effective(s, person, ctx, env);
   if (!env.OA_SESSION_URL || (ctx.source === "OA" && !u.actorId)) return u;
-  return {...u, root:false, scopes:u.scopes.map(scope => ({...scope, caps:scope.caps.filter(k=>front.includes(k))}))};
+  return {...u, root:false, scopes:u.scopes.map(scope => ({...scope, caps:scope.caps.filter(k=>front.includes(k)), menuIds:scope.menuIds.filter(id=>roleMenuCatalog.get(id)?.[2].every(k=>front.includes(k)))}))};
 }

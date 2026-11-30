@@ -8,6 +8,9 @@ export default {
   data: () => ({ form: null, error: "" }),
   methods: {
     canFlow(bg){return has(this.user,"flow",bg);},
+    catalogOptions(kind) {
+      return this.admin.library.entries[kind].filter(row=>row.active!==false || row.name===this.form[kind]);
+    },
     edit(rule) {
       this.error = "";
       this.form = rule ? JSON.parse(JSON.stringify(rule)) : {

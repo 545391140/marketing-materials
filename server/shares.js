@@ -7,6 +7,7 @@ export const shareRoute = /^\/s\/([A-Za-z0-9_-]{43})$/;
 export const slotId = f => f.shareSlot || f.id;
 const versionKey = (id,version) => id + "@" + version;
 const isOpen = link => !link.revoked && Date.parse(link.expiresAt) > Date.now();
+const linkPath = (origin,token) => (origin||"").replace(/\/+$/, "")+"/s/"+token;
 
 function available(s,link,u) {
   if (!has(u,"personal") || !isOpen(link)) return [];
@@ -26,7 +27,7 @@ export function myShares(s,u,origin) {
       !files.length ? "不可用" : files.length<link.files.length ? "部分可用" : "有效";
     return {id:link.id,mid:link.mid,title:link.title,version:link.version,created:link.created,expiresAt:link.expiresAt,
       count:link.files.length,status,latest:s.materials.find(x=>x.id===link.mid)?.version,
-      path:files.length ? (origin||"")+"/s/"+link.token : null};
+      path:files.length ? linkPath(origin,link.token) : null};
   });
 }
 export async function createLink(env,ctx,scoped,input) {
@@ -36,7 +37,7 @@ export async function createLink(env,ctx,scoped,input) {
   await update(env,ctx.ns,async s=>{
     const u=scoped(s).u, m=s.materials.find(x=>x.id===input.mid);
     need(has(u,"personal") && m && visible(m,u,s.materials),403,"没有分享权限");
-    need(m.version===input.version,409,"资料已换版，请重新选择附件");
+    need(m.version===input.version,409,"资料已换版，请刷新后重试");
     const files=input.files,downloads=input.downloads??[];
     need(Array.isArray(files) && files.length>0 && files.length<=m.files.length && new Set(files).size===files.length &&
       Array.isArray(downloads) && downloads.every(fid=>files.includes(fid)) && [1,7,30].includes(input.days),400,"请选择附件和有效期");
@@ -57,7 +58,7 @@ export async function createLink(env,ctx,scoped,input) {
     // The index alone cannot open a link. The committed workspace record is also required.
     await env.BUCKET.put("share-index/"+token,ctx.ns);
   });
-  return {id};
+  return {id,path:linkPath(env.SHARE_ORIGIN,token)};
 }
 export function closeLink(s,u,id){
   const link=s.customerShares?.find(x=>x.id===id && x.owner===u.id);

@@ -31,14 +31,14 @@ export const reviewRecord={
   },
   template:`<form class="form content-ops" @submit.prevent="save(false)"><h3>负责人和内容复核</h3><p>{{material.title}} · v{{material.version}}</p>
     <label>负责人<select required v-model="owner"><option value="">选择同 BG 编辑</option><option v-for="p in accounts.filter(p=>p.editorBgs.includes(material.bg))" :value="p.id">{{p.name}}</option></select></label>
-    <label>下次复核日期<input type="date" required v-model="date"></label><p v-if="material.reviewedAt">上次确认 {{material.reviewedAt.slice(0,10)}}</p>
-    <div class="action-row"><button class="btn" :disabled="busy">保存安排</button><button type="button" class="btn dark" :disabled="busy||!owner||!date" @click="save(true)">确认当前版本仍有效</button><button type="button" class="btn" @click="$emit('revise')">发起换版</button></div></form>`
+    <label>下次复核日期（选填，留空则不安排）<input type="date" v-model="date"></label><p v-if="material.reviewedAt">上次确认 {{material.reviewedAt.slice(0,10)}}</p>
+    <div class="action-row"><button class="btn" :disabled="busy">保存安排</button><button type="button" class="btn dark" :disabled="busy||!owner" @click="save(true)">确认当前版本仍有效</button><button type="button" class="btn" @click="$emit('revise')">发起换版</button></div></form>`
 };
 export const gapPanel={
   data(){return {report:null,error:"",busy:false};},
   created(){this.load();},
   methods:{async load(){this.busy=true;this.error="";try{this.report=await call("admin/gaps");}catch(e){this.error=e.message;}finally{this.busy=false;}}},
   template:`<section class="content-ops"><button class="btn mini" @click="load" :disabled="busy">刷新报表</button><p role="alert" v-if="error">{{error}}</p>
-  <template v-if="report"><section v-for="pair in [['terms','近 30 天无结果搜索'],['demand','近 30 天需求分布 · 国家 / 伙伴类型 / 主题']]"><h3>{{pair[1]}}</h3><table v-if="report[pair[0]].length"><thead><tr><th>项目</th><th>次数</th></tr></thead><tbody><tr v-for="r in report[pair[0]]"><td>{{r.label}}</td><td>{{r.count}}</td></tr></tbody></table><p v-else>暂无记录</p></section>
-  <h3>已发布资料的目标伙伴权限</h3><p>按当前账号目录及资料默认受众核对，统计整份不可见或没有可下载附件的目标账号。</p><table v-if="report.inaccessible.length"><thead><tr><th>资料</th><th>目标账号</th><th>不可见</th><th>可看但无法下载</th></tr></thead><tbody><tr v-for="r in report.inaccessible"><td>{{r.title}} · {{r.bg}}</td><td>{{r.total}}</td><td>{{r.blocked}}</td><td>{{r.blockedDownload}}</td></tr></tbody></table><p v-else>当前目录内未发现目标账号权限缺口。</p></template></section>`
+  <template v-if="report"><section v-for="pair in [['terms','近 30 天无结果搜索'],['demand','近 30 天需求分布 · 国家 / 伙伴类型 / 主题']]" :key="pair[0]"><h3>{{pair[1]}}</h3><div v-if="report[pair[0]].length" class="admin-table-wrap" role="region" :aria-label="pair[1]" tabindex="0"><table class="admin-table"><thead><tr><th scope="col">项目</th><th scope="col">次数</th></tr></thead><tbody><tr v-for="r in report[pair[0]]" :key="r.label"><th scope="row">{{r.label}}</th><td>{{r.count}}</td></tr></tbody></table></div><p v-else>暂无记录</p></section>
+  <h3>已发布资料的目标伙伴权限</h3><p>按当前账号目录及资料默认受众核对，统计整份不可见或没有可下载附件的目标账号。</p><div v-if="report.inaccessible.length" class="admin-table-wrap" role="region" aria-label="已发布资料的目标伙伴权限" tabindex="0"><table class="admin-table"><thead><tr><th scope="col">资料</th><th scope="col">目标账号</th><th scope="col">不可见</th><th scope="col">可看但无法下载</th></tr></thead><tbody><tr v-for="r in report.inaccessible"><th scope="row">{{r.title}} · {{r.bg}}</th><td>{{r.total}}</td><td>{{r.blocked}}</td><td>{{r.blockedDownload}}</td></tr></tbody></table></div><p v-else>当前目录内未发现目标账号权限缺口。</p></template></section>`
 };

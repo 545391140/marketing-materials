@@ -63,7 +63,7 @@ export function recordSearch(s,u,a) {
   s.searchMisses=rows.filter(r=>r.day>=cutoff);
 }
 export function gapReport(s,c,env) {
-  const scope = bg => has(c.u,"demand",bg) || has(c.u,"audit",bg);
+  const scope = bg => has(c.u,"gaps",bg);
   const cutoff=new Date(Date.now()-30*864e5).toISOString().slice(0,10);
   const terms = new Map(), demand = new Map(), inaccessible=[];
   for (const r of s.searchMisses || []) if(scope(r.bg) && r.day>=cutoff)

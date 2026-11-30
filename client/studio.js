@@ -1,11 +1,12 @@
 import { audienceCheck,reviewRecord,gapPanel } from "./editor-tools.js";
 import { languages } from "../shared/discovery.js";
 import systemAdmin from "./system-admin.js";
-import {has,menus} from "../shared/permissions.js";
+import {has,any,menus,materialCaps} from "../shared/permissions.js";
 import flowConfig from "./flow-config.js";
 import { selectFlow, currentStep, canReview } from "../shared/approval.js";
 import { rules, call, date, tasks } from "./shared.js";
-import { ruleEditor, reviewScope } from "./audience.js";
+import { MAX_UPLOAD_MB, MAX_UPLOAD_BYTES, UPLOAD_SIZE_MESSAGE } from "../shared/upload.js";
+import { ruleEditor, reviewScope, scopePicker, partnerTypesFor } from "./audience.js";
 import { allowed } from "../shared/audience.js";
 import template from "./studio.html";
 const clone = (x) => JSON.parse(JSON.stringify(x));
@@ -17,7 +18,7 @@ const blank = () => ({
   cat: "园区网络",
   product: "",
   solution: "",
-  industry: "通用",
+  industry: "",
   bg: "EBG",
   task: tasks[0],
   img: "campus",
@@ -40,7 +41,7 @@ const blank = () => ({
 export default {
   template,
   props: ["d", "busy"],
-  components: { audienceCheck,reviewRecord,gapPanel,ruleEditor, reviewScope, flowConfig, systemAdmin },
+  components: { audienceCheck,reviewRecord,gapPanel,ruleEditor, reviewScope, scopePicker, flowConfig, systemAdmin },
   data() {
     return {
       sim: { role: "伙伴", job:"售前", companyId:"", bg: "EBG", region: "东南亚", country: "TH", channel: "经销" },
@@ -61,12 +62,18 @@ export default {
       uploading: false,
       localError: "",
       review: null,
-      reqId: "",mergeChild:"",promiseDate:"",modelsText:"",aliasesText:"",languages,
+      reqId: "",mergeChild:"",promiseDate:"",languages,
       comment: "",
       delivery: "",
       fileIds: [],
       assignTo: "",
-      lib: { kind: "type", name: "", fields: "", active: true },
+      catalogKind: "type",
+      catalogTabs: [
+        {kind:"type",label:"资料类型"}, {kind:"category",label:"分类",key:"categories"},
+        {kind:"product",label:"产品",key:"products"}, {kind:"solution",label:"方案",key:"solutions"},
+      ],
+      lib: null,
+      libError: "",
       pack: {},
       steps: "",
       reviewPack: null,
@@ -76,6 +83,27 @@ export default {
     };
   },
   computed: {
+    maxUploadMb() { return MAX_UPLOAD_MB; },
+    canSeeReviewHistory() {
+      return this.review && any(this.d.user,materialCaps,this.review.bg);
+    },
+    detailFields() {
+      const m = this.review;
+      const { industries = [], countries = [] } = this.a.audienceCatalog;
+      const labelOf = (options, value) => options.find(o => o.value === value)?.label || value;
+      return [
+        [["资料名称", m.title]],
+        ...(m.revisionNote ? [[["版本更新说明", m.revisionNote]]] : []),
+        [["简介", m.summary]],
+        [["资料类型", m.type], ["分类", m.cat]],
+        [["产品", m.product || "通用资料"], ["方案", m.solution || "通用资料"],
+          ["审批归属 BG", m.bg], ["行业", labelOf(industries, m.industry)],
+          ["适用任务", m.task], ["标签", (m.tags || []).join("、")], ["有效期", m.expires || "长期有效"]],
+        [["资料语言", m.language || "待标注"], ["适用国家／地区", (m.markets || []).map(v => labelOf(countries, v)).join("、")],
+          ["内容负责人", m.owner], ["下次内容复核", m.reviewOn || "未安排"]],
+        [["计划发布时间（" + this.timezone + "）", m.publishAt ? this.releaseTime(m.publishAt) : "未设置"]],
+      ];
+    },
     menuGroups(){return menus(this.d.user);},
     availableSections(){return this.menuGroups.flatMap(([,items])=>items.map(i=>i[0]));},
     a() {
@@ -158,17 +186,75 @@ export default {
     },
   },
   mounted() {
-    const params=new URLSearchParams(location.search);
-    const draft=this.a.drafts.find(d=>d.id===params.get("review"));
-    if(draft && canReview(draft,this.d.user)) { this.sectionTo("发布审核"); this.inspect(draft); }
-    else if(params.has("flow") && this.can("flow",params.get("flow"))) this.sectionTo("审批流程");
+    this.applyRoute();
+    window.addEventListener("hashchange", this.onRouteChange);
+    window.addEventListener("popstate", this.onRouteChange);
+  },
+  beforeDestroy() {
+    window.removeEventListener("hashchange", this.onRouteChange);
+    window.removeEventListener("popstate", this.onRouteChange);
   },
   watch:{
+    "sim.bg"(bg) {
+      if (!this.partnerTypesFor(this.a.audienceCatalog,bg.trim()).some(o=>o.value===this.sim.channel)) this.sim.channel = "";
+    },
     availableSections:{immediate:true,handler(list){
-      if(!list.includes(this.section)) this.sectionTo(list.includes("资料管理")?"资料管理":list[0]);
+      if (!list.includes(this.section)) {
+        if (this._isMounted) this.applyRoute();
+        else this.sectionTo(list.includes("资料管理") ? "资料管理" : list[0], false);
+      }
     }},
   },
   methods: {
+    partnerTypesFor,
+    routeMenu(section) {
+      const item = this.menuGroups.flatMap(([, items]) => items).find(item => item[0] === section);
+      return item?.[3];
+    },
+    writeRoute(hash, replace = false) {
+      const url = new URL(window.location.href);
+      url.searchParams.delete("review");
+      url.searchParams.delete("flow");
+      url.hash = hash;
+      if (url.href !== window.location.href)
+        window.history[replace ? "replaceState" : "pushState"](null, "", url);
+      this.lastRouteUrl = window.location.href;
+    },
+    onRouteChange() {
+      if (this.lastRouteUrl !== window.location.href) this.applyRoute();
+    },
+    applyRoute() {
+      const {hash, search} = window.location;
+      const params = new URLSearchParams(search);
+      const match = /^#\/([a-z-]+)(?:\/([^/]+))?$/.exec(hash);
+      let id;
+      try { id = match?.[2] && decodeURIComponent(match[2]); } catch { /* Invalid link. */ }
+      const reviewId = hash ? (match?.[1] === "publication-review" ? id : undefined) : params.get("review");
+      const draft = reviewId && this.a.drafts.find(d => d.id === reviewId);
+      const section = this.menuGroups.flatMap(([, items]) => items).find(item => item[3] === match?.[1])?.[0];
+      const assigned = draft && canReview(draft, this.d.user);
+      const visibleInQueue = draft && section === "发布审核" && draft.state === "待审核" && this.can("review", draft.bg);
+      if (assigned || visibleInQueue) {
+        this.sectionTo("发布审核", false);
+        this.inspect(draft, false);
+        this.writeRoute("#/publication-review/" + encodeURIComponent(draft.id), true);
+        return;
+      }
+      if (section === "资料管理" && id) {
+        const material = this.ledger.find(m => m.id === id && ["read", "edit", "withdraw"].some(key => this.can(key, m.bg)));
+        if (material) {
+          this.sectionTo(section, false);
+          this.showHistory(material, false);
+          this.lastRouteUrl = window.location.href;
+          return;
+        }
+      }
+      const fallback = this.availableSections.includes("资料管理") ? "资料管理" : this.availableSections[0];
+      const target = section || (!hash && params.has("flow") && this.can("flow", params.get("flow")) && this.availableSections.includes("审批流程") ? "审批流程" : fallback);
+      this.sectionTo(target, false);
+      const menu = this.routeMenu(target);
+      this.writeRoute(menu ? "#/" + menu : "", true);
+    },
     can(k,bg){return has(this.d.user,k,bg);},
     t(v) {
       return this.$root.tx(v);
@@ -183,7 +269,7 @@ export default {
       return this.$root.action(a, msg);
     },
     matchesState(m, filter) {
-      if (filter === "待内容复核") return m.published && (!m.ownerId || !m.reviewOn || m.reviewOn <= new Date().toISOString().slice(0,10));
+      if (filter === "待内容复核") return m.published && !!m.reviewOn && m.reviewOn <= new Date().toISOString().slice(0,10);
       if (filter === "即将到期") return m.expiring;
       if (filter === "证据待复核") return m.published && m.proofNeedsReview;
       return !filter || m.state === filter;
@@ -201,19 +287,40 @@ export default {
       this.form.files = [{ ...clone(file), view: clone(file.view || []),
         download: clone(file.download || []), usage: "伙伴学习", inherit: !!file.inherit }];
     },
-    async showHistory(m) {
+    historyNote(event) {
+      if (event.action === "终审通过，等待定时发布") return "";
+      if (event.action === "更新复核责任" || event.action === "已确认内容仍有效") {
+        return (event.note || "").replace(/(?:^| · )\d{4}-\d{2}-\d{2}$/, "");
+      }
+      return event.note;
+    },
+    approvalCompleted(action) {
+      return action === "终审通过，等待定时发布" || /^审核发布 v\d+$/.test(action);
+    },
+    async showHistory(m, navigate = true) {
+      if (navigate) this.writeRoute("#/materials/" + encodeURIComponent(m.id));
       this.review = m;
       this.view = "history";
+      return this.loadMaterialHistory(m);
+    },
+    async loadMaterialHistory(m) {
+      const view = this.view;
+      const stillViewing = () => this.view === view && this.review === m;
       this.localError = "";
       this.historyRows = null;
+      if (view === "review" && !any(this.d.user,materialCaps,m.bg)) return;
       try {
         const entries = await call("admin/history?id=" + encodeURIComponent(m.id));
-        if (this.review === m) this.historyRows = entries;
+        if (stillViewing()) this.historyRows = entries;
       } catch (e) {
-        if (this.review === m) this.localError = e.message;
+        if (stillViewing()) this.localError = e.message;
       }
     },
-    sectionTo(s) {
+    sectionTo(s, navigate = true) {
+      if (navigate) {
+        const menu = this.routeMenu(s);
+        this.writeRoute(menu ? "#/" + menu : "");
+      }
       this.section = s;
       this.filter = "";
       this.assignedOnly = false;
@@ -224,6 +331,10 @@ export default {
       this.localError = "";
     },
     back() {
+      if (this.view === "history" || this.view === "review") {
+        const menu = this.routeMenu(this.section);
+        this.writeRoute(menu ? "#/" + menu : "", true);
+      }
       this.view = "";
       this.localError = "";
     },
@@ -231,6 +342,9 @@ export default {
       this.localError = "";
       let b = blank();
       b.bg = this.d.user.scopes.find(s=>s.caps.includes("edit"))?.bg || "";
+      const types = this.catalogOptions("type"), categories = this.catalogOptions("category");
+      if (!types.some(x=>x.name===b.type)) b.type = types[0]?.name || "";
+      if (!categories.some(x=>x.name===b.cat)) b.cat = categories[0]?.name || "";
       if (m) {
         const isDraft = m.draft || !!m.mid;
         b = {
@@ -261,14 +375,19 @@ export default {
       }
       this.uploadScope = { inherit: true, view: [], download: [] };
       if(!b.ownerId) b.ownerId=this.d.user.id;
-      if(!b.reviewOn) b.reviewOn=new Date(Date.now()+90*864e5).toISOString().slice(0,10);
-      this.modelsText=(b.models||[]).join("，"); this.aliasesText=(b.aliases||[]).join("，");
+      b.reviewOn = b.reviewOn || "";
       this.form = b;
       this.tagText = b.tags.join("，");
       this.view = "edit";
     },
     async upload(e) {
       this.localError = "";
+      const files = Array.from(e.target.files);
+      if (files.some(file => file.size > MAX_UPLOAD_BYTES)) {
+        this.localError = UPLOAD_SIZE_MESSAGE;
+        e.target.value = "";
+        return;
+      }
       this.uploading = true;
       try {
         const draft = this.form;
@@ -280,7 +399,7 @@ export default {
           download: this.uploadScope.inherit ? draft.defaultDownload : this.uploadScope.download,
           draftId: draft.id, materialId: draft.mid,
         });
-        for (const f of Array.from(e.target.files)) {
+        for (const f of files) {
           const fd = new FormData();
           fd.append("file", f);
           fd.append("permissions", scope);
@@ -296,24 +415,35 @@ export default {
         this.$root.pollInbox();
       }
     },
+    removeCover() {
+      this.$set(this.form, "coverId", "");
+      if (this.$refs.coverInput) this.$refs.coverInput.value = "";
+    },
     async uploadCover(e) {
-      const file = e.target.files[0];
+      const input = e.target;
+      const file = input.files[0];
       if (!file) return;
+      const form = this.form;
+      this.localError = "";
       this.uploading = true;
       try {
         const fd = new FormData();
         fd.append("file", file);
         const x = await call("upload", fd);
-        this.$set(this.form, "coverId", x.id);
+        if (this.form !== form || this.view !== "edit") return;
+        this.$set(form, "coverId", x.id);
         this.$root.toast("封面图片已上传");
       } catch (e) {
-        this.localError = e.message;
+        input.value = "";
+        if (this.form === form && this.view === "edit") this.localError = e.message;
       } finally {
         this.uploading = false;
       }
     },
     simulate(f) {
-      const a = this.sim;
+      const a = { ...this.sim, bg: this.sim.bg.trim() };
+      const catalog = this.a.audienceCatalog;
+      if (catalog.partnerTypesByBg && !this.partnerTypesFor(catalog,a.bg).some(o=>o.value===a.channel)) a.channel = "";
       const role = a.role === "伙伴" ? "partner" : "sales";
       const match = (rs) => allowed({role, grants: [a]}, rs);
       const v = f.inherit ? this.form.defaultView : f.view,
@@ -332,21 +462,22 @@ export default {
       return this.previousMaterial.files.find((f) => f.id === id)?.[key] || [];
     },
     async save(submit) {
-      this.form.models=this.modelsText.split(/[,，]/).map(v=>v.trim()).filter(Boolean);
-      this.form.aliases=this.aliasesText.split(/[,，]/).map(v=>v.trim()).filter(Boolean);
       this.form.tags = this.tagText
         .split(/[,，]/)
         .map((s) => s.trim())
         .filter(Boolean);
       if (await this.action({ ...this.form, publishAt: this.form.publishAt ? new Date(this.form.publishAt).toISOString() : "", op: "save", submit },
         submit ? "已提交审核，请由另一位审核人到发布审核处理" : "已保存草稿，提交审核后才会进入审核队列")) {
-        this.sectionTo("资料管理");
+        if (this.availableSections.includes("资料管理")) this.sectionTo("资料管理");
+        else this.back();
       } else this.localError = this.$root.err;
     },
-    inspect(m) {
+    inspect(m, navigate = true) {
+      if (navigate) this.writeRoute("#/publication-review/" + encodeURIComponent(m.id));
       this.review = m;
       this.comment = "";
       this.view = "review";
+      this.loadMaterialHistory(m);
     },
     async decide(approve) {
       if (
@@ -386,7 +517,35 @@ export default {
         this.fileIds = [];
       }
     },
+    catalogTabKey(event, i) {
+      const count = this.catalogTabs.length;
+      const next = {ArrowLeft:(i+count-1)%count, ArrowRight:(i+1)%count, Home:0, End:count-1}[event.key];
+      if (!Number.isInteger(next)) return;
+      event.preventDefault();
+      this.catalogKind = this.catalogTabs[next].kind;
+      event.currentTarget.parentElement.children[next].focus();
+    },
+    catalogOptions(kind, current) {
+      return this.a.library.entries[kind].filter(item=>item.active!==false || item.name===current);
+    },
+    toggleCatalog(item, kind) {
+      return this.action({op:"library",kind,name:item.name,originalName:item.name,active:item.active===false});
+    },
+    openLibrary(item, kind) {
+      if (!this.can("catalog") || this.lib) return;
+      this.libError = "";
+      this.lib = {kind, name:item?.name || "", originalName:item?.name || "", description:item?.description || "",
+        fields:(item?.fields || []).join("，"), active:item?.active!==false};
+      this.$nextTick(() => this.$refs.libraryDialog?.showModal());
+    },
+    closeLibrary() {
+      if (this.busy) return;
+      this.$refs.libraryDialog?.close();
+      this.lib = null;
+    },
     async saveType() {
+      if (!this.lib || this.busy || !this.can("catalog")) return;
+      this.libError = "";
       if (
         await this.action({
           ...this.lib,
@@ -396,8 +555,11 @@ export default {
             .filter(Boolean),
           op: "library",
         })
-      )
-        this.lib = { kind: "type", name: "", fields: "", active: true };
+      ) {
+        this.closeLibrary();
+      } else {
+        this.libError = this.$root.err || "保存失败，请重试。";
+      }
     },
     editKit(k) {
       this.pack = k

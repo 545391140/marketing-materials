@@ -175,7 +175,7 @@ export function snapshot(s, c, env, includeAdmin = true) {
   if (includeAdmin && staff(u)) {
     out.admin = {
       system:any(u,["users","roles","diagnose"])?systemView(s,c,env):null,
-      stalled:s.drafts.filter(d=>d.state==="待审核" && has(u,"flow",d.bg) && !people(s,c).some(p=>
+      stalled:s.drafts.filter(d=>d.state==="待审核" && has(u,"transfer",d.bg) && !people(s,c).some(p=>
         p.active!==false && canReview(d,effective(s,p,c,env)))).map(d=>d.id),
       reviewerChoices:has(u,"flow") ? people(s,c).filter(p=>p.active!==false).map(p=>({id:p.id,name:p.name,bgs:effective(s,p,c,env).scopes.filter(g=>has(u,"flow",g.bg) && g.caps.includes("review")).map(g=>g.bg)})).filter(p=>p.bgs.length):[],
       reviewerRoles:roleList(s).filter(r=>r.caps.includes("review")).map(({id,name})=>({id,name})),
@@ -201,7 +201,7 @@ export function snapshot(s, c, env, includeAdmin = true) {
       queue: s.requests.filter(
         (r) => any(u,["demand","assign"],r.bg),
       ),
-      library: s.library,
+      library: { ...s.library, entries: Object.fromEntries(Object.keys(catalogKinds).map(kind=>[kind,catalogEntries(s.library,kind)])) },
       packDrafts: s.packDrafts.filter((d) => any(u,["review","kitEdit"],d.bg)),
       packs: s.packs.filter((d) => any(u,["review","kitEdit"],d.bg)),
       audit: s.audit
@@ -212,6 +212,15 @@ export function snapshot(s, c, env, includeAdmin = true) {
   return out;
 }
 const brief = (a) => str(a, 240);
+const catalogKinds = {type:["types","type"],category:["categories","cat"],product:["products","product"],solution:["solutions","solution"]};
+function catalogEntries(library, kind) {
+  const rows = library[catalogKinds[kind][0]] || [];
+  if (kind === "type") return rows;
+  const meta = new Map((library.entryDetails?.[kind] || []).map(row=>[row.name,row]));
+  return rows.map(name=>({name,active:true,description:"",...meta.get(name)}));
+}
+const selectable = (library, kind, name, existing) => catalogEntries(library,kind)
+  .some(row=>row.name===name && (row.active!==false || name===existing));
 function listTags(a) {
   return (Array.isArray(a) ? a : []).slice(0, 12).map(brief).filter(Boolean);
 }
@@ -354,7 +363,7 @@ export async function change(s, c, env, a) {
   if(["saveRole","assignRoles","syncDirectory"].includes(op)) return administer(s,c,env,a);
   const caps={fav:"personal",list:"personal",checklist:"personal",read:"personal",request:"request",reply:"request",
     planDemand:"demand",mergeDemand:"demand",contentReview:"edit",claim:"demand",assign:"assign",ask:"demand",decline:"demand",deliver:"demand",library:"catalog",savePack:"kitEdit",
-    packReview:"review",save:"edit",cancelSchedule:"edit",withdraw:"withdraw",review:"review",saveFlow:"flow",setDefaultFlow:"flow",reassignStep:"flow"};
+    packReview:"review",save:"edit",cancelSchedule:"edit",withdraw:"withdraw",review:"review",saveFlow:"flow",setDefaultFlow:"flow",reassignStep:"transfer"};
   const cap=caps[op];
   need(cap && has(c.u,cap),403,"当前账号缺少此操作权限");
   const u=permittedUser(c.u,cap), p=prefs(s,u);
@@ -452,10 +461,10 @@ export async function change(s, c, env, a) {
     need(m.version===a.version && (m.reviewRevision||0)===(a.reviewRevision||0),409,"复核记录已更新，请刷新");
     const owner=await recipientUser(a.ownerId);
     need(owner && has(owner,"edit",m.bg),400,"负责人须有该 BG 的编辑权限");
-    const reviewOn=validDay(a.reviewOn);
-    need(reviewOn>=day(),400,"下次复核日期已过");
+    const reviewOn=a.reviewOn === undefined ? (m.reviewOn || "") : (a.reviewOn === "" ? "" : validDay(a.reviewOn));
+    need(!reviewOn || reviewOn>=day(),400,"下次复核日期已过");
     if(m.ownerId!==owner.id && u.id!==owner.id) s.notices.unshift({
-      to:owner.id,key:uid(),mid:m.id,msg:"你已接手《"+m.title+"》的内容复核，截止 "+reviewOn,date:day(),read:false,studio:true
+      to:owner.id,key:uid(),mid:m.id,msg:"你已成为《"+m.title+"》的内容负责人"+(reviewOn ? "，下次复核日期："+reviewOn : ""),date:day(),read:false,studio:true
     });
     m.ownerId=owner.id; m.owner=owner.name; m.reviewOn=reviewOn;
     m.reviewRevision=(m.reviewRevision||0)+1;
@@ -528,9 +537,9 @@ export async function change(s, c, env, a) {
     return;
   }
   if (op === "reassignStep") {
-    const d=s.drafts.find(m=>m.id===a.id && m.state==="待审核" && has(u,"flow",m.bg));
+    const d=s.drafts.find(m=>m.id===a.id && m.state==="待审核" && has(u,"transfer",m.bg));
     need(d && str(a.comment) && (d.approval?.token || "")===a.token,409,"请重新打开当前节点并填写原因");
-    need(has(u,"flow",currentStep(d).bg || d.bg),403,"需要当前节点 BG 的流程管理权限");
+    need(has(u,"transfer",currentStep(d).bg || d.bg),403,"需要当前节点 BG 的转派权限");
     const target=await recipientUser(a.to);
     need(target && target.id!==d.author && has(target,"review",currentStep(d).bg || d.bg),400,"请选择可审核该 BG 的其他人员");
     if(!d.approval) d.approval={name:"标准发布审核",ruleId:"转派",index:0,steps:[{name:"发布审核"}]};
@@ -557,25 +566,37 @@ export async function change(s, c, env, a) {
     return;
   }
   if (op === "library") {
-    const name = brief(a.name);
-    need(name, 400, "名称不能为空");
-    if (a.kind === "category") {
-      if (!s.library.categories.includes(name)) s.library.categories.push(name);
-    } else if (a.kind === "product" || a.kind === "solution") {
-      const key = a.kind === "product" ? "products" : "solutions";
-      const entries = s.library[key] || (s.library[key] = []);
-      if (!entries.includes(name)) entries.push(name);
-    } else {
-      const old = s.library.types.find((t) => t.name === name);
-      const t = {
-        name,
-        fields: listTags(a.fields),
-        active: a.active !== false,
-      };
-      if (old) Object.assign(old, t);
-      else s.library.types.push(t);
+    const {kind} = a;
+    const name = brief(a.name), originalName = brief(a.originalName);
+    need(Object.hasOwn(catalogKinds,kind) && name,400,"请选择目录类型并填写名称");
+    const [key,field] = catalogKinds[kind];
+    const entries = catalogEntries(s.library,kind);
+    const index = entries.findIndex(row=>row.name===originalName);
+    const prior = entries[index];
+    need(!originalName || prior,409,"目录项已变更，请刷新后重试");
+    need(!entries.some((row,i)=>i!==index && row.name===name),409,"同类目录中已存在该名称");
+    const item = {name, description:str(a.description ?? prior?.description,500), active:a.active ?? prior?.active ?? true};
+    need(typeof item.active === "boolean",400,"目录状态无效");
+    if (kind === "type") item.fields = listTags(a.fields ?? prior?.fields);
+    if (prior) entries[index] = item;
+    else entries.push(item);
+    s.library[key] = kind === "type" ? entries : entries.map(row=>row.name);
+    if (kind !== "type") {
+      (s.library.entryDetails ||= {})[kind] = entries;
     }
-    log(s, u, "维护分类与类型", name);
+    if (prior && originalName !== name) {
+      for (const material of [...s.materials,...s.drafts]) {
+        if (material[field] === originalName) material[field] = name;
+      }
+      if (kind !== "category") for (const rule of s.approvalRules || []) {
+        if (rule[field] !== originalName) continue;
+        rule[field] = name;
+        rule.version = (rule.version || 0) + 1;
+      }
+    }
+    const action = !prior ? "新增目录项" : (prior.active !== false) !== item.active
+      ? (item.active ? "启用目录项" : "停用目录项") : "修改目录项";
+    log(s, u, action, prior && originalName !== name ? originalName + " → " + name : name);
     return;
   }
   if (op === "savePack") {
@@ -678,16 +699,11 @@ export async function change(s, c, env, a) {
       403,
       "BG 超出管理范围",
     );
-    const typ = s.library.types.find((t) => t.name === a.type);
-    need(
-      typ &&
-        (typ.active || base?.type === a.type) &&
-        s.library.categories.includes(a.cat),
-      400,
-      "请选择有效分类和类型",
-    );
-    const catalog = audienceCatalog(c);
     const previous = old || base;
+    const typ = s.library.types.find((t) => t.name === a.type);
+    need(selectable(s.library,"type",a.type,previous?.type) &&
+      selectable(s.library,"category",a.cat,previous?.cat),400,"请选择启用的分类和资料类型");
+    const catalog = audienceCatalog(c);
     const defV = validRules(a.defaultView, catalog, previous?.defaultView),
       defD = validRules(a.defaultDownload, catalog, previous?.defaultDownload);
     need(subset(defD, defV), 400, "下载范围须包含在查看范围内");
@@ -752,18 +768,23 @@ export async function change(s, c, env, a) {
         "选择有效且可引用的证据资料",
       );
     const product = brief(a.product ?? previous?.product), solution = brief(a.solution ?? previous?.solution);
-    need((!product || s.library.products?.includes(product)) &&
-      (!solution || s.library.solutions?.includes(solution)), 400, "请选择目录中的产品和方案");
+    need((!product || selectable(s.library,"product",product,previous?.product)) &&
+      (!solution || selectable(s.library,"solution",solution,previous?.solution)),400,"请选择启用的产品和方案");
     const language=brief(a.language ?? previous?.language);
     need(!language || languages.includes(language),400,"请选择有效的资料语言");
-    const markets=listTags(a.markets ?? previous?.markets);
-    need(markets.every(x=>x==="全球" || catalog.countries.some(c=>c.value===x)),400,"请选择有效适用国家");
+    const marketsInput = a.markets ?? previous?.markets ?? [];
+    const marketCodes = new Set(["全球", ...catalog.countries.map(x=>x.value), ...(previous?.markets || [])]);
+    need(Array.isArray(marketsInput) && marketsInput.every(x=>marketCodes.has(x)),400,"请选择有效适用国家／地区");
+    const markets = [...new Set(marketsInput)];
+    const industry = brief(a.industry ?? previous?.industry);
+    if (catalog.signingStatus) need(!industry || industry === previous?.industry ||
+      catalog.industries.some(x=>x.value===industry),400,"请选择签约字典中的行业");
     const ownerId=brief(a.ownerId || previous?.ownerId || u.id);
     const owner=ownerId===u.id ? u : await recipientUser(ownerId);
     need(owner && has(owner,"edit",bg),400,"负责人须有该 BG 的编辑权限");
     const d = {
       language,models:listTags(a.models ?? previous?.models),aliases:listTags(a.aliases ?? previous?.aliases),
-      markets, ownerId, baseReviewRevision:old?.baseReviewRevision ?? base?.reviewRevision ?? 0, reviewOn:a.reviewOn ? validDay(a.reviewOn) : previous?.reviewOn || new Date(Date.now()+90*86400000).toISOString().slice(0,10),
+      markets, ownerId, baseReviewRevision:old?.baseReviewRevision ?? base?.reviewRevision ?? 0, reviewOn:a.reviewOn === undefined ? (previous?.reviewOn || "") : (a.reviewOn === "" ? "" : validDay(a.reviewOn)),
       product, solution,
       proofId: proof?.id || "",
       proofVersion: proof?.version || 0,
@@ -773,7 +794,7 @@ export async function change(s, c, env, a) {
       title: brief(a.title),
       type: a.type,
       cat: a.cat,
-      industry: brief(a.industry),
+      industry,
       task: taskNames.includes(a.task) ? a.task : taskNames[0],
       img: cover(a.img),
       summary: str(a.summary, 1800),

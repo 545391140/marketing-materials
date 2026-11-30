@@ -70,6 +70,9 @@ export function validRules(v, catalog, prior = []) {
   const countries = options(catalog.countries), channels = options(catalog.partnerTypes);
   const historical = (key) => new Set(prior.flatMap((r) => values(r[key])));
   const oldCountries = historical("country"), oldChannels = historical("channel");
+  const sameScope = (a,b) => a.bg === b.bg.trim() && a.region === b.region.trim() && a.role === b.role &&
+    (a.job || ALL) === (b.job?.trim() || ALL) && (a.companyId || ALL) === (b.companyId?.trim() || ALL) &&
+    JSON.stringify([...new Set(values(a.country ?? ALL))].sort()) === JSON.stringify([...new Set(values(b.country ?? ALL))].sort());
   return v.map((r) => {
     need(r && [ALL, "员工", "伙伴", ...roles].includes(r.role) &&
       [r.bg, r.region].every((x) => typeof x === "string" && x.trim() && x.length <= 60),
@@ -78,10 +81,13 @@ export function validRules(v, catalog, prior = []) {
     need((!r.job || r.job.trim()) && (!r.companyId || r.companyId.trim()),400,"岗位和企业标识不能仅含空格");
     need(!r.job || r.job === ALL || r.role === "员工",400,"请在员工授权组设置岗位");
     need(!r.companyId || r.companyId === ALL || r.role === "伙伴",400,"请在伙伴授权组设置企业");
+    const groups = catalog.partnerTypesByBg, bg = r.bg.trim();
+    const scopedChannels = groups && bg !== ALL ? options(Object.hasOwn(groups,bg) ? groups[bg] : []) : channels;
+    const legacyChannels = groups ? new Set(prior.filter(x=>sameScope(x,r)).flatMap(x=>values(x.channel))) : oldChannels;
     return { ...(r.job && r.job!==ALL ? {job:r.job.trim()} : {}),
-      ...(r.companyId && r.companyId!==ALL ? {companyId:r.companyId.trim()} : {}),role: r.role, bg: r.bg.trim(), region: r.region.trim(),
+      ...(r.companyId && r.companyId!==ALL ? {companyId:r.companyId.trim()} : {}),role: r.role, bg, region: r.region.trim(),
       country: selection(r.country === undefined ? ALL : r.country, "国家", countries, oldCountries),
-      channel: selection(r.channel, "伙伴类型", channels, oldChannels) };
+      channel: selection(r.channel, "伙伴类型", scopedChannels, legacyChannels) };
   });
 }
 export const prefs = (s, u) =>
