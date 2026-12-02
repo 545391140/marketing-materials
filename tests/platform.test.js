@@ -155,7 +155,7 @@ test("catalog rename preserves material references and disabling only blocks new
   const upload = new FormData();
   upload.append("file",new Blob(["catalog test"],{type:"text/plain"}),"catalog.txt");
   const file = await (await h.get("/api/upload",upload)).json();
-  const draft = {...save,mid:"",files:[{id:file.id,usage:"伙伴学习",inherit:true}]};
+  const draft = {...save,mid:"",industry:"",files:[{id:file.id,usage:"伙伴学习",inherit:true}]};
   await h.act(draft,400);
   await h.user("admin");
   await h.act({op:"library",kind:"category",originalName:renamed,name:renamed,active:true});
@@ -172,7 +172,7 @@ test("门户资料库目录按配置顺序返回启用名称，并隔离没有�
   };
   const baseline = await portalState();
   const kinds = {type:"type",category:"cat",product:"product",solution:"solution"};
-  assert.deepEqual(Object.keys(baseline.library.catalog),Object.keys(kinds));
+  assert.deepEqual(Object.keys(baseline.library.catalog),[...Object.keys(kinds),"industry"]);
   await h.user("admin");
   const adminCatalog = (await h.data()).admin.library.entries;
   const added = "测试启用目录", renamed = "测试启用目录（改名）", last = "测试末尾目录";
@@ -213,7 +213,7 @@ test("门户资料库目录按配置顺序返回启用名称，并隔离没有�
   const isolated = await portalState();
   assert.deepEqual(isolated.user.scopes[0].menuIds,["portal-kits"]);
   assert.equal(isolated.user.scopes[0].caps.includes("browse"),true);
-  assert.deepEqual(isolated.library.catalog,{type:[],category:[],product:[],solution:[]});
+  assert.deepEqual(isolated.library.catalog,{type:[],category:[],product:[],solution:[],industry:[]});
   assert.deepEqual(isolated.materials,baseline.materials);
   assert.deepEqual(isolated.library.types,baseline.library.types);
   assert.deepEqual(isolated.library.categories,baseline.library.categories);
@@ -222,6 +222,27 @@ test("门户资料库目录按配置顺序返回启用名称，并隔离没有�
   await h.user("partner");
   const enabled = await portalState();
   assert.deepEqual(enabled.library.catalog,updated.library.catalog);
+});
+
+test("local demo industries can be managed without changing signing catalog entries", async () => {
+  const h = harness({...backend(),LOCAL_RUNTIME:true});
+  await h.user("admin");
+  const names = ["教育","零售","制造"];
+  const {admin} = await h.data();
+  assert.deepEqual(admin.audienceCatalog.industries.map(row => row.value), names);
+  assert.deepEqual(admin.library.entries.industry.map(row => row.name), names);
+  const change = {op:"library",kind:"industry",name:"教育",originalName:"教育"};
+  await h.act({...change,name:"改名",active:false},400);
+  await h.act({...change,description:"修改说明",active:false},400);
+  assert.deepEqual((await h.data()).library.catalog.industry,names);
+  await h.act({...change,active:false});
+  assert.deepEqual((await h.data()).library.catalog.industry, names.slice(1));
+  await h.act({...change,active:true});
+  assert.deepEqual((await h.data()).library.catalog.industry, names);
+  h.env.LOCAL_RUNTIME = false;
+  const live = (await h.data()).admin;
+  assert.equal(live.audienceCatalog.industries, undefined);
+  assert.deepEqual(live.library.entries.industry, []);
 });
 
 test("signing dictionaries drive material metadata and BG-specific permissions", async (t) => {
@@ -256,6 +277,22 @@ test("signing dictionaries drive material metadata and BG-specific permissions",
   const scope = {role:"伙伴",bg:"EBG",region:"全部",country:["TH","VN"],channel:["RDP"]};
   const save = {...base, op:"save", id:"", mid:base.id, defaultView:[scope], defaultDownload:[],
     files:base.files.map(f=>({...f,inherit:true})), markets:codes, industry:"System Integration"};
+  await h.act(save,400); // A signing value still needs an enabled catalog entry.
+  await h.user("admin");
+  const entry = {op:"library",kind:"industry",name:"System Integration"};
+  await h.act({...entry,name:"Unknown"},400);
+  await h.act(entry);
+  await h.act(entry,409);
+  await h.act({...entry,originalName:entry.name,description:"行业说明",active:false},400);
+  await h.act({...entry,originalName:entry.name,fields:["字段"],active:false},400);
+  assert.equal((await h.data()).admin.library.entries.industry[0].active,true);
+  await h.act({...entry,originalName:entry.name,active:false});
+  assert.deepEqual((await h.data()).admin.library.entries.industry,[{name:entry.name,description:"",active:false}]);
+  await h.user("editor");
+  await h.act(save,400);
+  await h.user("admin");
+  await h.act({...entry,originalName:entry.name,active:true});
+  await h.user("editor");
   await h.act({...save,industry:"Not in dictionary"},400);
   await h.act({...save,defaultView:[{...scope,channel:["SUB"]}]},400);
   await h.act(save);
@@ -772,7 +809,7 @@ test("released interface mounts and navigates the library, attachments, request 
   assert.equal(doc.querySelector(".catalog-dialog"), null);
   assert.match(doc.querySelector(".admin-table tbody").textContent, /弹窗测试资料类型/);
   const tabs = [...doc.querySelectorAll(".catalog-tabs [role=tab]")];
-  assert.deepEqual(tabs.map(t=>t.textContent.trim()), ["资料类型","分类","产品","方案"]);
+  assert.deepEqual(tabs.map(t=>t.textContent.trim()), ["资料类型","分类","产品","方案","行业"]);
   const panel = tab=>doc.getElementById(tab.getAttribute("aria-controls"));
   assert.equal(tabs[0].getAttribute("aria-selected"),"true");
   tabs[0].dispatchEvent(new internal.window.KeyboardEvent("keydown", { key:"ArrowRight", bubbles:true }));
@@ -780,7 +817,7 @@ test("released interface mounts and navigates the library, attachments, request 
   assert.equal(doc.activeElement,tabs[1]);
   assert.equal(panel(tabs[0]).style.display,"none");
   assert.match(panel(tabs[1]).textContent,/园区网络/);
-  for (const tab of tabs.slice(2)) {
+  for (const tab of tabs.slice(2,4)) {
     tab.click();
     await root.$nextTick();
     assert.equal(tab.getAttribute("aria-selected"),"true");
@@ -819,6 +856,10 @@ test("released interface mounts and navigates the library, attachments, request 
       assert.equal(panel(tab).querySelector("tbody .badge").textContent.trim(),status);
     }
   }
+  tabs[4].click();
+  await root.$nextTick();
+  assert.match(panel(tabs[4]).textContent,/尚未配置签约字典/);
+  assert.equal(panel(tabs[4]).querySelector(".catalog-toolbar button"),null);
   const rail = [...doc.querySelectorAll('.rail button')];
   assert(!rail.some(b=>b.textContent.trim()==='菜单权限'));
   rail.find(b=>b.textContent.trim()==='角色管理').click();

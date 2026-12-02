@@ -3,6 +3,7 @@ const countryCodes = "AD AE AF AG AI AL AM AO AQ AR AS AT AU AW AX AZ BA BB BD B
 const countryNames = new Intl.DisplayNames(["zh-CN"], { type: "region" });
 const chinaRegions = {HK:"中国香港", MO:"中国澳门", TW:"中国台湾"};
 const countries = countryCodes.map((value) => ({value, label: chinaRegions[value] || countryNames.of(value)}));
+export const demoIndustryNames = ["教育", "零售", "制造"];
 const demoTypes = [
   {value: "经销", label: "经销商"}, {value: "集成", label: "系统集成商"},
   {value: "总代", label: "总代理"},
@@ -75,6 +76,7 @@ export function audienceCatalog(ctx) {
   }
   const source = ctx.u.audienceCatalog || {};
   return {
+    ...(ctx.demoIndustryNames ? {demoIndustries:true, industries:ctx.demoIndustryNames.map(value => ({value,label:value}))} : {}),
     countries: Array.isArray(source.countries)
       ? dictionary(source.countries).filter((x) => countryCodes.includes(x.value)) : countries,
     partnerTypes: ctx.demo ? demoTypes : dictionary(source.partnerTypes),

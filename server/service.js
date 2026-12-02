@@ -172,7 +172,7 @@ export function snapshot(s, c, env, includeAdmin = true) {
       types: [...new Set(materials.map((m) => m.type))],
       categories: [...new Set(materials.map((m) => m.cat))],
       catalog: Object.fromEntries(Object.keys(catalogKinds).map(kind => [kind,
-        canBrowseCatalog ? catalogEntries(s.library, kind).filter(row => row.active !== false).map(row => row.name) : [],
+        canBrowseCatalog ? entriesFor(s, kind, c).filter(row => row.active !== false).map(row => row.name) : [],
       ])),
     },
     canManage: !!staff(u),
@@ -207,7 +207,7 @@ export function snapshot(s, c, env, includeAdmin = true) {
       queue: s.requests.filter(
         (r) => any(u,["demand","assign"],r.bg),
       ),
-      library: { ...s.library, entries: Object.fromEntries(Object.keys(catalogKinds).map(kind=>[kind,catalogEntries(s.library,kind)])) },
+      library: { ...s.library, entries: Object.fromEntries(Object.keys(catalogKinds).map(kind=>[kind,entriesFor(s, kind, c)])) },
       packDrafts: s.packDrafts.filter((d) => any(u,["review","kitEdit"],d.bg)),
       packs: s.packs.filter((d) => any(u,["review","kitEdit"],d.bg)),
       audit: s.audit
@@ -218,12 +218,18 @@ export function snapshot(s, c, env, includeAdmin = true) {
   return out;
 }
 const brief = (a) => str(a, 240);
-const catalogKinds = {type:["types","type"],category:["categories","cat"],product:["products","product"],solution:["solutions","solution"]};
+const catalogKinds = {type:["types","type"],category:["categories","cat"],product:["products","product"],solution:["solutions","solution"],industry:["industries","industry"]};
 function catalogEntries(library, kind) {
   const rows = library[catalogKinds[kind][0]] || [];
   if (kind === "type") return rows;
   const meta = new Map((library.entryDetails?.[kind] || []).map(row=>[row.name,row]));
   return rows.map(name=>({name,active:true,description:"",...meta.get(name)}));
+}
+function entriesFor(s, kind, ctx) {
+  if (kind === "industry" && ctx.demoIndustryNames) {
+    return s.demoIndustryEntries ?? ctx.demoIndustryNames.map(name => ({name, description:"", active:true}));
+  }
+  return catalogEntries(s.library, kind);
 }
 const selectable = (library, kind, name, existing) => catalogEntries(library,kind)
   .some(row=>row.name===name && (row.active!==false || name===existing));
@@ -580,19 +586,30 @@ export async function change(s, c, env, a) {
     const name = brief(a.name), originalName = brief(a.originalName);
     need(Object.hasOwn(catalogKinds,kind) && name,400,"请选择目录类型并填写名称");
     const [key,field] = catalogKinds[kind];
-    const entries = catalogEntries(s.library,kind);
+    const entries = entriesFor(s, kind, c);
     const index = entries.findIndex(row=>row.name===originalName);
     const prior = entries[index];
     need(!originalName || prior,409,"目录项已变更，请刷新后重试");
     need(!entries.some((row,i)=>i!==index && row.name===name),409,"同类目录中已存在该名称");
     const item = {name, description:str(a.description ?? prior?.description,500), active:a.active ?? prior?.active ?? true};
     need(typeof item.active === "boolean",400,"目录状态无效");
+    if (kind === "industry") {
+      need(!prior || (name === originalName && typeof a.active === "boolean"),400,"签约行业只支持启用或停用");
+      need(a.description === undefined && a.fields === undefined,400,"签约行业的内容由签约系统维护");
+    }
+    if (kind === "industry" && (!prior || (item.active && prior.active === false))) {
+      const dictionary = audienceCatalog(c);
+      need(dictionary.signingStatus === "connected" || dictionary.demoIndustries, 503, "签约行业字典不可用");
+      need(dictionary.industries.some(row => row.value === name), 400, "请选择签约字典中的行业");
+    }
     if (kind === "type") item.fields = listTags(a.fields ?? prior?.fields);
     if (prior) entries[index] = item;
     else entries.push(item);
-    s.library[key] = kind === "type" ? entries : entries.map(row=>row.name);
-    if (kind !== "type") {
-      (s.library.entryDetails ||= {})[kind] = entries;
+    if (kind === "industry" && c.demoIndustryNames) {
+      s.demoIndustryEntries = entries;
+    } else {
+      s.library[key] = kind === "type" ? entries : entries.map(row=>row.name);
+      if (kind !== "type") (s.library.entryDetails ||= {})[kind] = entries;
     }
     if (prior && originalName !== name) {
       for (const material of [...s.materials,...s.drafts]) {
@@ -796,8 +813,8 @@ export async function change(s, c, env, a) {
     need(Array.isArray(marketsInput) && marketsInput.every(x=>marketCodes.has(x)),400,"请选择有效适用国家／地区");
     const markets = [...new Set(marketsInput)];
     const industry = brief(a.industry ?? previous?.industry);
-    if (catalog.signingStatus) need(!industry || industry === previous?.industry ||
-      catalog.industries.some(x=>x.value===industry),400,"请选择签约字典中的行业");
+    if (industry && industry !== previous?.industry)
+      need(entriesFor(s, "industry", c).some(row => row.name === industry && row.active !== false),400,"请选择启用的行业");
     const ownerId=brief(a.ownerId || previous?.ownerId || u.id);
     const owner=ownerId===u.id ? u : await recipientUser(ownerId);
     need(owner && has(owner,"edit",bg),400,"负责人须有该 BG 的编辑权限");

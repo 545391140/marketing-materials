@@ -72,6 +72,7 @@ export default {
       catalogTabs: [
         {kind:"type",label:"资料类型"}, {kind:"category",label:"分类",key:"categories"},
         {kind:"product",label:"产品",key:"products"}, {kind:"solution",label:"方案",key:"solutions"},
+        {kind:"industry",label:"行业"},
       ],
       lib: null,
       libError: "",
@@ -84,6 +85,14 @@ export default {
     };
   },
   computed: {
+    industryChoices() {
+      const entries = this.a.library.entries.industry;
+      return (this.a.audienceCatalog.industries || []).filter(row =>
+        !entries.some(entry => entry.name === row.value));
+    },
+    materialIndustries() {
+      return this.catalogOptions("industry");
+    },
     maxUploadMb() { return MAX_UPLOAD_MB; },
     canSeeReviewHistory() {
       return this.review && any(this.d.user,materialCaps,this.review.bg);
@@ -105,7 +114,7 @@ export default {
     },
     detailFields() {
       const m = this.review;
-      const { industries = [], countries = [] } = this.a.audienceCatalog;
+      const { countries = [] } = this.a.audienceCatalog;
       const labelOf = (options, value) => options.find(o => o.value === value)?.label || value;
       return [
         [["资料名称", m.title]],
@@ -113,8 +122,8 @@ export default {
         [["简介", m.summary]],
         [["资料类型", m.type], ["分类", m.cat]],
         [["产品", m.product || "通用资料"], ["方案", m.solution || "通用资料"],
-          ["审批归属 BG", m.bg], ["行业", labelOf(industries, m.industry)],
-          ["适用任务", m.task], ["标签", (m.tags || []).join("、")], ["有效期", m.expires || "长期有效"]],
+          ["审批归属 BG", m.bg], ["行业", m.industry],
+          ["标签", (m.tags || []).join("、")], ["有效期", m.expires || "长期有效"]],
         [["资料语言", m.language || "待标注"], ["适用国家／地区", (m.markets || []).map(v => labelOf(countries, v)).join("、")],
           ["内容负责人", m.owner], ["下次内容复核", m.reviewOn || "未安排"]],
         [["计划发布时间（" + this.timezone + "）", m.publishAt ? this.releaseTime(m.publishAt) : "未设置"]],
@@ -566,7 +575,7 @@ export default {
       return this.action({op:"library",kind,name:item.name,originalName:item.name,active:item.active===false});
     },
     openLibrary(item, kind) {
-      if (!this.can("catalog") || this.lib) return;
+      if (!this.can("catalog") || this.lib || (kind === "industry" && item)) return;
       this.libError = "";
       this.lib = {kind, name:item?.name || "", originalName:item?.name || "", description:item?.description || "",
         fields:(item?.fields || []).join("，"), active:item?.active!==false};
@@ -580,16 +589,11 @@ export default {
     async saveType() {
       if (!this.lib || this.busy || !this.can("catalog")) return;
       this.libError = "";
-      if (
-        await this.action({
-          ...this.lib,
-          fields: this.lib.fields
-            .split(/[,，]/)
-            .map((x) => x.trim())
-            .filter(Boolean),
-          op: "library",
-        })
-      ) {
+      const {kind,name,active} = this.lib;
+      const data = kind === "industry" ? {kind,name,active} : {
+        ...this.lib, fields:this.lib.fields.split(/[,，]/).map(x => x.trim()).filter(Boolean),
+      };
+      if (await this.action({...data,op:"library"})) {
         this.closeLibrary();
       } else {
         this.libError = this.$root.err || "保存失败，请重试。";

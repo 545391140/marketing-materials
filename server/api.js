@@ -5,7 +5,7 @@ import { has, any, materialCaps } from "../shared/permissions.js";
 import { gapReport } from "./operations.js";
 import { diagnose } from "./system.js";
 import { identity, bindPc, readState, update } from "./db.js";
-import { audienceCatalog, signingCatalog } from "./audience-catalog.js";
+import { audienceCatalog, demoIndustryNames, signingCatalog } from "./audience-catalog.js";
 import { uid, need, staff, visible, manages, fileAllowed, active, validRules, subset } from "./access.js";
 import { snapshot, change, materialHistory, releaseDue } from "./service.js";
 import { profiles } from "./seed.js";
@@ -154,6 +154,7 @@ export async function api(req, env) {
       return result;
     }
     ctx = await identity(req, env);
+    if (ctx.demo && env.LOCAL_RUNTIME === true && !env.SIGNING_API_BASE_URL) ctx.demoIndustryNames = demoIndustryNames;
     const raw=ctx.u, ns=ctx.ns;
     let stored=await releaseDue(env,ns);
     const directoryUser = ctx.actor || raw;
@@ -219,7 +220,9 @@ export async function api(req, env) {
       response=json(await createLink(env,ctx,scoped,await req.json()));
     } else if (req.method === "POST" && path === "/api/actions") {
       const a = await req.json();
-      if (a?.op === "save" && has(u,"edit")) ctx.signingCatalog = await signingCatalog(env);
+      if ((a?.op === "save" && has(u,"edit")) || (a?.op === "library" && a.kind === "industry" && has(u,"catalog"))) {
+        ctx.signingCatalog = await signingCatalog(env);
+      }
       const result=await update(env, ns, (s) => change(s, scoped(s), env, a));
       response=json(result?.blocked ? {ok:false, ...result} : {ok:true});
     } else if (req.method === "POST" && path === "/api/upload") {
