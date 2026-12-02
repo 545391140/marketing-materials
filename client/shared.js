@@ -1,4 +1,5 @@
 import Vue from "vue";
+import { usageList } from "../shared/attachment-usage.js";
 import {
   Search,
   Compass,
@@ -166,11 +167,12 @@ export const card = {
   methods: {
     date, entryPath,
     formats(m) { return [...new Set(m.files.map(f=>f.ext.toUpperCase()))].join("、"); },
-    usages(m) { return [...new Set(m.files.map(f=>this.txt(f.usage)))].join(" · "); },
+    usages(m) { return [...new Set(m.files.flatMap(f=>usageList(f.usage).map(this.txt)))].join(" · "); },
     txt(s) {
       return this.$root.tx(s);
     },
+    canShare() { return !this.readonly && this.$root.canShareResource?.(this.m); },
   },
   template:
-    `<article class="resource"><button type="button" class="card-image" @click="$emit('open',m)" :aria-label="m.title"><img :src="previewCover || (m.coverId?entryPath()+'/api/cover?m='+m.id:'/img/'+m.img+'.webp')" :alt="m.title" loading="lazy"><span class="badge badge-photo">{{txt(m.type)}}</span></button><button v-if="!readonly && $root.canFront('personal')" type="button" class="bookmark" :class="{saved}" @click="$emit('fav',m)" :aria-pressed="String(saved)" :aria-label="txt(saved?'已收藏':'收藏')"><ic n="Bookmark" :size="16"/></button><div class="resource-body"><div class="resource-tags"><span>{{m.industry}}</span><i></i><span>{{m.cat}}</span></div><button class="card-name" @click="$emit('open',m)">{{lang==='en'&&m.en?m.en:m.title}}</button><p>{{m.summary}}</p><div class="market-meta">{{m.language || txt('语言待标注')}} · {{(m.markets || []).join(' / ') || txt('适用国家待标注')}} · v{{m.version}}</div><small class="usage-summary">{{usages(m)}}</small><div class="resource-foot"><span class="filetype"><ic n="FileText" :size="13"/>{{formats(m)}} · {{m.files.length}} {{txt('个附件')}}</span><span>{{date(m.updated)}}</span></div></div></article>`,
+    `<article class="resource"><button type="button" class="card-image" @click="$emit('open',m)" :aria-label="m.title"><img :src="previewCover || (m.coverId?entryPath()+'/api/cover?m='+m.id:'/img/'+m.img+'.webp')" :alt="m.title" loading="lazy"><span class="badge badge-photo">{{txt(m.type)}}</span></button><button v-if="!readonly && $root.canFront('personal')" type="button" class="bookmark" :class="{saved}" @click="$emit('fav',m)" :aria-pressed="String(saved)" :aria-label="txt(saved?'已收藏':'收藏')"><ic n="Bookmark" :size="16"/></button><button v-if="canShare()" type="button" class="card-share-btn" aria-haspopup="dialog" :title="txt('分享给客户')" :aria-label="txt('分享给客户')+'：'+(lang==='en'&&m.en?m.en:m.title)" @click.stop="$root.openCardShare(m,$event.currentTarget)"><ic n="ExternalLink" :size="16"/></button><div class="resource-body"><div class="resource-tags"><span>{{m.industry}}</span><i></i><span>{{m.cat}}</span></div><button class="card-name" @click="$emit('open',m)">{{lang==='en'&&m.en?m.en:m.title}}</button><p>{{m.summary}}</p><div class="market-meta"><template v-if="m.language">{{m.language}} · </template>v{{m.version}}</div><small class="usage-summary">{{usages(m)}}</small><div class="resource-foot"><span class="filetype"><ic n="FileText" :size="13"/>{{formats(m)}} · {{m.files.length}} {{txt('个附件')}}</span><span>{{date(m.updated)}}</span></div></div></article>`,
 };

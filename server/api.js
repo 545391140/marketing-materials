@@ -3,7 +3,7 @@ import { sessionUser, remember, knownProfile } from "./roles.js";
 import { canReview } from "../shared/approval.js";
 import { has, any, materialCaps } from "../shared/permissions.js";
 import { gapReport } from "./operations.js";
-import { diagnose, audiencePreview } from "./system.js";
+import { diagnose } from "./system.js";
 import { identity, bindPc, readState, update } from "./db.js";
 import { audienceCatalog, signingCatalog } from "./audience-catalog.js";
 import { uid, need, staff, visible, manages, fileAllowed, active, validRules, subset } from "./access.js";
@@ -204,8 +204,6 @@ export async function api(req, env) {
     } else if (req.method === "GET" && path === "/api/admin/gaps") {
       need(has(u,"gaps"),403,"无权查看运营报表");
       response=json(gapReport(stored.s,ctx,env));
-    } else if (req.method === "POST" && path === "/api/admin/audience-preview") {
-      response=json(await audiencePreview(stored.s,ctx,env,await req.json()));
     } else if (req.method === "GET" && path === "/api/admin/card-cover") {
       const s=stored.s;
       const m=[...s.drafts,...s.materials].find(x=>x.id===url.searchParams.get("id"));

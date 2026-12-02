@@ -1,9 +1,10 @@
 import { slotId, myShares, closeLink, updateSharedVersions } from "./shares.js";
 import { opportunities, editOpportunity, recordSearch, directoryOptions, validDay } from "./operations.js";
 import { searchContext, languages } from "../shared/discovery.js";
+import { hasUsage, storageUsage, usageList, validUsage } from "../shared/attachment-usage.js";
 import { systemView, administer } from "./system.js";
 import { effective, permittedUser, roleList, people } from "./roles.js";
-import { has, any, materialCaps } from "../shared/permissions.js";
+import { has, hasMenu, any, materialCaps } from "../shared/permissions.js";
 import { saveFlow, startApproval, fallbackEnabled, notifyReviewers } from "./approval.js";
 import { canReview, currentStep } from "../shared/approval.js";
 import {
@@ -86,8 +87,8 @@ function expiryNotices(materials, p) {
       };
     });
 }
-function fileInfo({ id, name, ext, size, usage, inherit, view, download, uploadedAt, customerShare, customerDownload, shareSlot }) {
-  return { id, name, ext, size, usage, inherit, view, download, uploadedAt, customerShare, customerDownload, shareSlot };
+function fileInfo({ id, name, ext, size, usage, inherit, view, download, uploadedAt, customerDownload, shareSlot }) {
+  return { id, name, ext, size, usage, inherit, view, download, uploadedAt, customerDownload, shareSlot };
 }
 
 function pendingUploads(s, u) {
@@ -118,6 +119,7 @@ export function snapshot(s, c, env, includeAdmin = true) {
     ids = new Set(materials.map((m) => m.id)),
     p = prefs(s, u);
   const packs = s.packs
+    .filter((k) => k.active !== false)
     .map((k) => ({ ...k, refs: k.refs.filter((id) => ids.has(id)) }))
     .filter((k) => k.refs.length);
   const requests = s.requests
@@ -132,7 +134,7 @@ export function snapshot(s, c, env, includeAdmin = true) {
             m.files.some(
               (f) =>
                 f.id === id &&
-                (!r.external || (f.usage === "可发客户" && f.canDownload)) &&
+                (!r.external || (hasUsage(f.usage, "可发客户") && f.canDownload)) &&
                 (!r.needDownload || f.canDownload),
             ),
           ),
@@ -141,6 +143,7 @@ export function snapshot(s, c, env, includeAdmin = true) {
         : null,
       deliveryFiles: undefined, parentId:undefined,
     }));
+  const canBrowseCatalog = hasMenu(u, "resources");
   const out = {
     user: {...publicPerson(u),scopes:u.scopes,root:u.root, job:u.job},
     identity:c.source && {source:c.source, companyId:u.actorId ? u.companyId : "", employee:!!c.actor.employeeId,
@@ -168,6 +171,9 @@ export function snapshot(s, c, env, includeAdmin = true) {
     library: {
       types: [...new Set(materials.map((m) => m.type))],
       categories: [...new Set(materials.map((m) => m.cat))],
+      catalog: Object.fromEntries(Object.keys(catalogKinds).map(kind => [kind,
+        canBrowseCatalog ? catalogEntries(s.library, kind).filter(row => row.active !== false).map(row => row.name) : [],
+      ])),
     },
     canManage: !!staff(u),
     admin: null,
@@ -283,6 +289,10 @@ async function publishApproved(s, d, u, stageNote, comment, recipientUser) {
   delete meta.baseReviewRevision;
   const m = {
     ...meta,reviewRevision:prev?.reviewRevision||0,
+    completedApproval: approval?.steps.length ? {
+      name: approval.name,
+      steps: approval.steps.map(({name, reviewerName}) => ({name, reviewerName})),
+    } : null,
     id: mid,
     published: true,
     version: baseVersion + 1,
@@ -362,7 +372,7 @@ export async function change(s, c, env, a) {
   if (op==="searchMiss") return recordSearch(s,c.u,a);
   if(["saveRole","assignRoles","syncDirectory"].includes(op)) return administer(s,c,env,a);
   const caps={fav:"personal",list:"personal",checklist:"personal",read:"personal",request:"request",reply:"request",
-    planDemand:"demand",mergeDemand:"demand",contentReview:"edit",claim:"demand",assign:"assign",ask:"demand",decline:"demand",deliver:"demand",library:"catalog",savePack:"kitEdit",
+    planDemand:"demand",mergeDemand:"demand",contentReview:"edit",claim:"demand",assign:"assign",ask:"demand",decline:"demand",deliver:"demand",library:"catalog",savePack:"kitEdit",setPackActive:"kitEdit",
     packReview:"review",save:"edit",cancelSchedule:"edit",withdraw:"withdraw",review:"review",saveFlow:"flow",setDefaultFlow:"flow",reassignStep:"transfer"};
   const cap=caps[op];
   need(cap && has(c.u,cap),403,"当前账号缺少此操作权限");
@@ -599,8 +609,23 @@ export async function change(s, c, env, a) {
     log(s, u, action, prior && originalName !== name ? originalName + " → " + name : name);
     return;
   }
+  if (op === "setPackActive") {
+    const pack = s.packs.find((k) => k.id === a.id);
+    need(pack && manages(u, pack), 403, "无权管理此场景包");
+    need(typeof a.active === "boolean", 400, "请选择有效状态");
+    if ((pack.active !== false) === a.active) return;
+    pack.active = a.active;
+    log(s, u, a.active ? "启用场景包" : "停用场景包", pack.id, {title: pack.title, bg: pack.bg});
+    return;
+  }
   if (op === "savePack") {
     const old = s.packDrafts.find((d) => d.id === a.id);
+    const baseId = old ? old.baseId : brief(a.baseId);
+    const base = s.packs.find((k) => k.id === baseId);
+    need(!a.id || old, 409, "草稿已变化，请刷新后重试");
+    need(!baseId || (base && manages(u, base)), 403, "无权修改此场景包");
+    need(!baseId || !s.packDrafts.some((d) => d !== old && d.baseId === baseId && d.state === "待审核"),
+      409, "该场景包已有待审核修改");
     need(
       !old || (manages(u, old) && !["待审核", scheduled].includes(old.state)),
       409,
@@ -620,7 +645,7 @@ export async function change(s, c, env, a) {
     );
     const t = {
       id: old?.id || uid(),
-      baseId: old?.baseId || brief(a.baseId),
+      baseId,
       title: brief(a.title),
       intro: str(a.intro, 1500),
       steps: listTags(a.steps),
@@ -630,14 +655,8 @@ export async function change(s, c, env, a) {
       state: "待审核",
       author: u.id,
       owner: u.name,
-      bg: u.grants[0].bg,
+      bg: base?.bg || old?.bg || u.grants[0].bg,
     };
-    if (t.baseId)
-      need(
-        s.packs.some((x) => x.id === t.baseId && manages(u, x)),
-        403,
-        "无权修改",
-      );
     if (old) Object.assign(old, t);
     else s.packDrafts.unshift(t);
     return;
@@ -659,9 +678,11 @@ export async function change(s, c, env, a) {
       return;
     }
     const id = d.baseId || uid();
+    const previous = s.packs.find((k) => k.id === d.baseId);
     s.packs = [
       {
         id,
+        active: previous?.active !== false,
         title: d.title,
         intro: d.intro,
         steps: d.steps,
@@ -729,13 +750,12 @@ export async function change(s, c, env, a) {
       if (!f.inherit)
         need(subset(v, defV) && subset(d, defD), 400, "附件权限不能超出资料默认范围");
       need(
-        subset(d, v) &&
-          ["仅内部", "伙伴学习", "可发客户", "内部学习"].includes(f.usage),
+        subset(d, v) && validUsage(f.usage),
         400,
         "请核对附件用途和权限",
       );
       need(
-        f.usage !== "仅内部" ||
+        !hasUsage(f.usage, "仅内部") ||
           v.every(
             (r) =>
               r.role !== "伙伴" && r.role !== "partner" && r.role !== "全部",
@@ -745,13 +765,12 @@ export async function change(s, c, env, a) {
       );
       const replaces=f.replaces && base?.files.find(x=>x.id===f.replaces);
       need(!f.replaces || replaces,400,"只能替换当前资料原有的附件");
-      const customerShare=f.usage==="可发客户" && (f.customerShare ?? src.customerShare)===true;
       return {
-        ...src, shareSlot:replaces ? slotId(replaces) : f.replaces==="" && !base?.files.some(x=>x.id===src.id) ? src.id : slotId(src), customerShare,
-        customerDownload:customerShare && (f.customerDownload ?? src.customerDownload)===true,
+        ...src, shareSlot:replaces ? slotId(replaces) : f.replaces==="" && !base?.files.some(x=>x.id===src.id) ? src.id : slotId(src),
+        customerDownload:hasUsage(f.usage, "可发客户") && (f.customerDownload ?? src.customerDownload)===true,
         view: v,
         download: d,
-        usage: f.usage,
+        usage: storageUsage(usageList(f.usage)),
         inherit: !!f.inherit,
       };
     });

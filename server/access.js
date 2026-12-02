@@ -1,4 +1,5 @@
 import {front,has} from "../shared/permissions.js";
+import { hasUsage } from "../shared/attachment-usage.js";
 import { allowed, ALL, roles, values } from "../shared/audience.js";
 export { allowed, subset } from "../shared/audience.js";
 export class HttpError extends Error {
@@ -20,7 +21,7 @@ export function fileAllowed(u,rules,cap) {
   return allowed(u.scopes ? {...u,grants:u.grants.filter((g)=>has(u,cap,g.bg) && has(u,"browse",g.bg))} : u,rules);
 }
 export function shareable(f,u) {
-  return f.usage==="可发客户" && f.customerShare===true && fileAllowed(u,f.view,"share");
+  return hasUsage(f.usage, "可发客户") && fileAllowed(u,f.view,"share");
 }
 export function downloadableToCustomer(f,u) {
   return f.customerDownload===true && fileAllowed(u,f.download,"download");
@@ -112,7 +113,7 @@ export function deliver(s, r, m, u, fileIds) {
     !f.every(
       (a) =>
         fileAllowed(u,a.view,"browse") &&
-        (!r.external || (fileAllowed(u,a.download,"download") && a.usage === "可发客户")) &&
+        (!r.external || (fileAllowed(u,a.download,"download") && hasUsage(a.usage, "可发客户"))) &&
         (!r.needDownload || fileAllowed(u,a.download,"download")),
     )
   )

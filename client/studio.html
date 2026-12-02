@@ -1,6 +1,6 @@
 <div class="studio"><div class="page-heading"><div><div class="eyebrow"><span class="red-line"></span> CONTENT STUDIO</div><h1>{{t('资料管理端')}}</h1></div><a class="btn" href="/portal"><ic n="Compass"/>营销资料中心</a></div><div class="studio-layout"><aside class="rail"><div v-for="[label,items] in menuGroups" :key="label" class="rail-group"><small>{{label}}</small><button v-for="s in items" :class="{active:section===s[0]}" @click="sectionTo(s[0])"><ic :n="s[1]" :size="17"/>{{t(s[0])}}<span v-if="s[0]==='发布审核'&&pending">{{pending}}</span></button></div></aside><section class="studio-main panel">
 <button v-if="view" class="text-btn" @click="back"><ic n="ArrowLeft" :size="15"/>{{t(section)}}</button>
-<template v-if="!view"><div class="sec-head"><h2>{{t(section)}}</h2><button v-if="section==='资料管理' && can('edit')" class="btn red" @click="edit()"><ic n="Plus"/>{{t('新增资料')}}</button><button v-if="section==='场景包'" class="btn red" @click="editKit(null)"><ic n="Plus"/>{{t('新增场景包')}}</button></div>
+<template v-if="!view"><div class="sec-head"><h2>{{t(section)}}</h2><button v-if="section==='资料管理' && can('edit')" class="btn red" @click="edit()"><ic n="Plus"/>{{t('新增资料')}}</button><button v-if="section==='场景包' && can('kitEdit')" class="btn red" @click="editKit(null)"><ic n="Plus"/>{{t('新增场景包')}}</button></div>
 <p v-if="section==='运营待办' && !workItems.length" class="empty">暂无待办事项</p>
 <ul class="work-items" v-if="section==='运营待办' && workItems.length" aria-label="运营待办">
   <li v-for="w in workItems" :key="w.title"><button type="button" @click="openWork(w)">
@@ -8,13 +8,6 @@
   </button></li>
 </ul>
 <gap-panel v-if="section==='资料缺口报表'"/><system-admin v-if="['用户管理','角色管理','在途审批','权限诊断'].includes(section)" :key="section" :section="section" :admin="a" :user="d.user" :busy="busy"/>
-<template v-if="section==='待整理附件'">
-  <p class="muted">这里保留你已上传、尚未建档的文件。继续建档会带入上传时设置的权限。</p>
-  <div class="admin-table-wrap" role="region" aria-label="待整理附件列表" tabindex="0" v-if="a.pendingUploads.length"><table class="admin-table">
-    <thead><tr><th scope="col">文件名</th><th scope="col">格式</th><th scope="col">大小</th><th scope="col">上传时间</th><th scope="col">操作</th></tr></thead>
-    <tbody><tr v-for="f in a.pendingUploads" :key="f.id"><th scope="row">{{f.name}}</th><td>{{f.ext.toUpperCase()}}</td><td class="admin-nowrap">{{Math.ceil(f.size/1024)}} KB</td><td class="admin-nowrap">{{f.uploadedAt ? date(f.uploadedAt) : '—'}}</td><td><button class="btn mini" @click="resumeUpload(f)">继续建档</button></td></tr></tbody>
-  </table></div><p v-else class="empty">没有待整理的附件</p>
-</template>
 <div class="tools-row" :class="{'material-filters':section==='资料管理'}" v-if="['资料管理','需求池'].includes(section)"><input v-model="q" :placeholder="section==='资料管理'?'搜索名称、文件名或负责人':t('搜索')"><select v-model="filter"><option value="">{{t('全部状态')}}</option><option v-for="v in (section==='资料管理'?['草稿','待审核','待定时发布','已发布','已下架','已退回','即将到期','待内容复核','已过期','证据待复核']:['待受理','处理中','合并处理中','待补充','审核中','待定时发布','已交付','已关闭'])" :value="v">{{t(v)}}</option></select><template v-if="section==='资料管理'"><select v-model="typeFilter" aria-label="按资料类型筛选"><option value="">全部类型</option><option v-for="t in a.library.types" :value="t.name">{{t.name}}</option></select><select v-model="bgFilter" aria-label="按 BG 筛选"><option value="">全部 BG</option><option v-for="bg in a.managementBgs">{{bg}}</option></select></template><label class="tick" v-if="section==='需求池'"><input type="checkbox" v-model="mine">由我负责</label></div>
 <template v-if="section==='资料管理'">
   <div class="admin-table-wrap" role="region" aria-label="资料管理列表" tabindex="0" v-if="materialRows.length"><table class="admin-table">
@@ -22,7 +15,7 @@
     <tbody><tr v-for="m in materialRows" :key="m.id">
       <th scope="row">{{m.title}}<small v-if="m.reason">{{m.reason}}</small><small v-if="m.publishAt">计划发布 {{releaseTime(m.publishAt)}}</small><small v-if="m.proofNeedsReview">证据已失效，需复核</small></th>
       <td>{{m.type}}</td><td class="admin-nowrap">{{m.bg}}</td><td>{{m.owner}}</td><td class="admin-nowrap">{{m.version ? 'v'+m.version : '拟发布 v'+(m.baseVersion+1)}}</td><td>{{m.files.length}}</td><td class="admin-nowrap">{{m.updated}}</td><td class="admin-nowrap">{{m.expires || '长期有效'}}<small v-if="m.expiring">即将到期</small></td><td><span class="badge">{{t(m.state)}}</span></td>
-      <td><div class="admin-actions"><button class="btn mini" v-if="can('edit',m.bg)||can('review',m.bg)" @click="review=m;view='audience'">受众预览</button><button class="btn mini" v-if="!m.draft && can('edit',m.bg)" @click="review=m;view='contentReview'">内容复核</button><button class="btn mini" @click="showHistory(m)">查看</button><button class="btn mini" v-if="!['待审核','待定时发布'].includes(m.state) && can('edit',m.bg)" @click="edit(m)">编辑</button><button class="btn mini" v-if="m.state==='待定时发布' && can('edit',m.bg)" :disabled="busy" @click="review=m;view='cancelSchedule'">取消排期</button><button class="btn mini" v-if="m.state==='待审核' && can('review',m.bg)" @click="inspect(m)">审阅</button><button v-if="!m.draft&&m.published&&can('withdraw',m.bg)" class="text-btn" @click="withdraw(m)">下架</button></div></td>
+      <td><div class="admin-actions"><button class="btn mini" v-if="!m.draft && can('edit',m.bg)" @click="review=m;view='contentReview'">内容复核</button><button class="btn mini" @click="showHistory(m)">查看</button><button class="btn mini" v-if="!['待审核','待定时发布'].includes(m.state) && can('edit',m.bg)" @click="edit(m)">编辑</button><button class="btn mini" v-if="m.state==='待定时发布' && can('edit',m.bg)" :disabled="busy" @click="review=m;view='cancelSchedule'">取消排期</button><button class="btn mini" v-if="m.state==='待审核' && can('review',m.bg)" @click="inspect(m)">审阅</button><button v-if="!m.draft&&m.published&&can('withdraw',m.bg)" class="text-btn" @click="withdraw(m)">下架</button></div></td>
     </tr></tbody>
   </table></div><div v-else class="empty">{{t('暂无内容')}}</div>
 </template>
@@ -46,7 +39,11 @@
 <template v-if="section==='场景包'">
   <div class="admin-table-wrap" role="region" aria-label="场景包列表" tabindex="0" v-if="a.packDrafts.length || a.packs.length"><table class="admin-table">
     <thead><tr><th scope="col">场景包名称</th><th scope="col">使用场景</th><th scope="col">引用资料数</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
-    <tbody><tr v-for="(k,i) in [...a.packDrafts,...a.packs]" :key="k.id+'-'+i"><th scope="row">{{k.title}}</th><td>{{k.task}}</td><td>{{k.refs.length}}</td><td><span class="badge">{{k.state||'已发布'}}</span></td><td><button class="btn mini" @click="k.state==='待审核'?(reviewPack=k,comment='',view='packReview'):editKit(k)">{{k.state==='待审核'?'审阅':'查看场景包'}}</button></td></tr></tbody>
+    <tbody><tr v-for="k in [...a.packDrafts,...a.packs]" :key="k.id"><th scope="row">{{k.title}}</th><td>{{k.task}}</td><td>{{k.refs.length}}</td><td><span class="badge">{{k.state || (k.active===false ? '已停用' : '已发布')}}</span></td><td><div class="admin-actions">
+      <button v-if="k.state==='待审核'" class="btn mini" @click="reviewPack=k;comment='';view='packReview'">审阅</button>
+      <button v-else-if="can('kitEdit',k.bg)" class="btn mini" :disabled="busy || (!k.state && a.packDrafts.some(d=>d.baseId===k.id && d.state==='待审核'))" @click="editKit(k)">修改</button>
+      <button v-if="!k.state && can('kitEdit',k.bg)" class="btn mini" :disabled="busy" @click="reviewPack=k;view='packStatus'">{{k.active===false ? '启用' : '停用'}}</button>
+    </div></td></tr></tbody>
   </table></div><div v-else class="empty">{{t('暂无内容')}}</div>
 </template>
 <template v-if="section==='分类与类型'">
@@ -77,10 +74,10 @@
     <tbody><tr v-for="(l,i) in a.audit" :key="i"><th scope="row">{{l.action}}</th><td>{{l.title || '—'}}</td><td>{{l.name}}</td><td class="admin-nowrap">{{l.date.slice(0,16).replace('T',' ')}}</td></tr></tbody>
   </table></div><div v-else class="empty">{{t('暂无内容')}}</div>
 </template></template>
-<audience-check v-if="view==='audience'" :key="review.id" :material="review" :accounts="a.accountOptions"/><review-record v-if="view==='contentReview'" :material="review" :accounts="a.accountOptions" :busy="busy" @done="back" @revise="edit(review)"/>
+<review-record v-if="view==='contentReview'" :material="review" :accounts="a.accountOptions" :busy="busy" @done="back" @revise="edit(review)"/>
 <section v-if="view==='history' || view==='review'" class="form material-detail" aria-labelledby="material-detail-title">
   <h2 id="material-detail-title">{{view==='review' ? '发布审核' : '查看资料'}}</h2>
-  <p class="meta-line">{{review.state}}</p>
+  <p class="meta-line">{{review.state}} · {{review.version ? 'v'+review.version : '拟发布 v'+((review.baseVersion || 0)+1)}}<template v-if="review.updated"> · 更新于 {{review.updated}}</template></p>
   <p class="notice" v-if="review.reason">需处理 · {{review.reason}}</p>
   <p class="notice" v-if="review.req">{{review.req}}</p>
   <dl v-for="(group,i) in detailFields" :key="i" :class="{'form-cols':group.length>1}">
@@ -98,24 +95,51 @@
     <review-scope title="查看范围" :rules="review.defaultView || []" :previous="view==='review' ? previousMaterial && previousMaterial.defaultView : undefined" :catalog="a.audienceCatalog"/>
     <review-scope title="下载范围" :rules="review.defaultDownload || []" :previous="view==='review' ? previousMaterial && previousMaterial.defaultDownload : undefined" :catalog="a.audienceCatalog"/>
   </details>
-  <h3>附件与访问范围</h3>
+  <h3>附件与访问范围（{{review.files.length}}）</h3>
   <p v-if="!review.files.length" class="empty">暂无附件</p>
-  <details v-for="f in review.files" :key="f.id" class="file-edit"><summary>{{f.name}}</summary>
-    <dl class="form-cols">
-      <div class="detail-field"><dt>附件用途</dt><dd>{{f.usage || '—'}}</dd></div>
-      <div v-if="f.usage==='可发客户'" class="detail-field"><dt>客户分享</dt><dd>{{f.customerShare ? (f.customerDownload ? '允许预览和下载' : '仅允许预览') : '未开放客户链接'}}</dd></div>
-    </dl>
-    <button v-if="view==='review'" type="button" class="btn mini" @click="peek(review,f)">预览附件</button>
-    <review-scope title="可查看" :rules="f.view" :previous="view==='review' ? oldScope(f.id,'view') : undefined" :catalog="a.audienceCatalog"/>
-    <review-scope title="可下载" :rules="f.download" :previous="view==='review' ? oldScope(f.id,'download') : undefined" :catalog="a.audienceCatalog"/>
-  </details>
-  <details v-for="f in (view==='review' ? removedFiles : [])" :key="'removed-'+f.id" class="file-edit">
-    <summary>移除附件 · {{f.name}}</summary>
-    <review-scope title="原查看权限" :rules="[]" :previous="f.view" :catalog="a.audienceCatalog"/>
-    <review-scope title="原下载权限" :rules="[]" :previous="f.download" :catalog="a.audienceCatalog"/>
-  </details>
-  <section v-if="view==='history' || canSeeReviewHistory" class="material-history" aria-labelledby="material-history-title">
-    <h3 id="material-history-title">流转记录</h3>
+  <div v-if="review.files.length || (view==='review' && removedFiles.length)" class="admin-table-wrap" role="region" aria-label="附件与访问范围" tabindex="0">
+    <table class="admin-table detail-attachment-table" aria-label="附件列表">
+      <thead><tr><th scope="col">附件名称</th><th scope="col">附件用途</th><th scope="col">类型 / 大小</th><th scope="col">权限设置</th><th scope="col">客户分享</th><th scope="col">操作</th></tr></thead>
+      <tbody>
+        <tr v-for="f in review.files" :key="f.id" class="detail-attachment">
+          <th scope="row" class="detail-attachment-name">{{f.name}}</th>
+          <td>{{usageText(f.usage)}}</td>
+          <td class="admin-nowrap">{{(f.ext || '—').toUpperCase()}} · {{fileSize(f.size)}}</td>
+          <td>
+            <div>{{f.inherit ? '继承资料默认权限' : '单独设置'}}</div>
+            <details><summary>查看权限范围</summary>
+              <review-scope title="可查看" :rules="f.view" :previous="view==='review' ? oldScope(f.id,'view') : undefined" :catalog="a.audienceCatalog"/>
+              <review-scope title="可下载" :rules="f.download" :previous="view==='review' ? oldScope(f.id,'download') : undefined" :catalog="a.audienceCatalog"/>
+            </details>
+          </td>
+          <td>{{hasUsage(f.usage, '可发客户') ? (f.customerDownload ? '允许预览和下载' : '仅允许预览') : '—'}}</td>
+          <td><button type="button" class="btn mini detail-attachment-preview" :aria-label="'预览附件：'+f.name" @click="peek(review,f)">预览附件</button></td>
+        </tr>
+        <tr v-for="f in (view==='review' ? removedFiles : [])" :key="'removed-'+f.id">
+          <th scope="row" class="detail-attachment-name">{{f.name}}</th>
+          <td colspan="5"><details open><summary>本版本移除</summary>
+            <review-scope title="原查看权限" :rules="[]" :previous="f.view" :catalog="a.audienceCatalog"/>
+            <review-scope title="原下载权限" :rules="[]" :previous="f.download" :catalog="a.audienceCatalog"/>
+          </details></td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <details v-if="view==='history' || canSeeReviewHistory || approvalProgress" :key="view + ':' + review.id" class="material-history" open>
+    <summary>流转记录</summary>
+    <section v-if="approvalProgress" class="approval-progress" aria-label="审批流程">
+      <h3>{{approvalProgress.name || '审批流程'}}</h3>
+      <ol class="history-timeline" role="list">
+        <li v-for="(step,i) in approvalProgress.steps" :key="i" class="history-event" :class="'history-event-'+step.status" :aria-current="step.status==='current' ? 'step' : null">
+          <div class="history-card">
+            <div class="history-header"><strong>{{step.name}}</strong><span class="approval-step-status">{{step.label}}</span></div>
+            <p class="history-actor">审核人：{{step.reviewerName || '该 BG 审核人'}}</p>
+          </div>
+        </li>
+      </ol>
+    </section>
+    <template v-if="view==='history' || canSeeReviewHistory">
+    <h3 v-if="approvalProgress" class="history-log-title">操作记录</h3>
     <p v-if="localError" class="history-status error-text" role="alert">{{localError}}</p>
     <p v-else-if="historyRows===null" class="history-status" role="status">正在读取…</p>
     <p v-else-if="!historyRows.length" class="history-status">暂无可追溯的操作记录</p>
@@ -132,13 +156,9 @@
         </div>
       </li>
     </ol>
-  </section>
-  <section v-if="view==='review'" class="scope-group" aria-labelledby="approval-detail-title">
-    <h3 id="approval-detail-title">{{review.approval ? review.approval.name : '标准发布审核'}}</h3>
-    <ol class="steps" v-if="review.approval">
-      <li v-for="(s,i) in review.approval.steps" :key="i">{{s.name}} · {{s.reviewerName || '该 BG 审核人'}} · {{i < review.approval.index ? '已通过' : i === review.approval.index ? '当前节点' : '待流转'}}</li>
-    </ol>
-    <audience-check :key="review.id" :material="review" :accounts="a.accountOptions"/>
+    </template>
+  </details>
+  <section v-if="view==='review'" class="scope-group" aria-label="审核操作">
     <template v-if="canReview(review,d.user)">
       <label>审核意见<textarea v-model="comment"></textarea></label>
       <div class="action-row">
@@ -158,13 +178,31 @@
 <label class="tick"><input type="checkbox" :checked="uploadScope.inherit" @change="setInherit(uploadScope,$event.target.checked)">继承资料默认权限</label>
 <template v-if="!uploadScope.inherit"><label>本批附件可查看</label><rule-editor :catalog="a.audienceCatalog" v-model="uploadScope.view"/><label>本批附件可下载</label><rule-editor :catalog="a.audienceCatalog" v-model="uploadScope.download"/></template>
 <label class="upload"><ic n="UploadCloud" :size="24"/><strong>{{uploading?'正在处理…':'选择并上传附件'}}</strong><small>PDF、Word (.docx)、PPT (.pptx)、TXT、JPG、PNG · 每份最多 {{maxUploadMb}} MB</small><input type="file" multiple accept=".pdf,.docx,.pptx,.txt,.jpg,.jpeg,.png" @change="upload" :disabled="uploading"></label></fieldset>
-<div class="file-edit" v-for="(f,i) in form.files"><div class="tools-row"><strong class="grow">{{f.name}}</strong><button type="button" @click="form.files.splice(i,1)" class="icon-btn" aria-label="移除附件"><ic n="X" :size="15"/></button></div><label>附件用途<select v-model="f.usage"><option>伙伴学习</option><option>仅内部</option><option>可发客户</option><option v-if="f.usage==='内部学习'">内部学习</option></select></label><div class="content-ops" v-if="f.usage==='可发客户'"><label class="tick"><input type="checkbox" v-model="f.customerShare">允许授权账号为此附件生成客户链接</label><label class="tick" v-if="f.customerShare"><input type="checkbox" v-model="f.customerDownload">允许客户下载原件（默认仅预览）</label></div><label v-if="form.mid && !((a.published.find(x=>x.id===form.mid)||{}).files||[]).some(x=>x.id===f.id)">替换原版本中的附件<select v-model="f.replaces"><option value="">独立附件</option><option v-for="old in ((a.published.find(x=>x.id===form.mid)||{}).files||[]).filter(x=>x.id!==f.id && !form.files.some(v=>v.id===x.id))" :value="old.id">{{old.name}}</option></select></label><label class="tick"><input type="checkbox" :checked="f.inherit" @change="setInherit(f,$event.target.checked)">继承资料默认权限</label><template v-if="!f.inherit"><label>查看范围</label><rule-editor :catalog="a.audienceCatalog" v-model="f.view"/><label>下载范围</label><rule-editor :catalog="a.audienceCatalog" v-model="f.download"/></template><label v-if="form.req" class="tick"><input type="checkbox" :value="f.id" v-model="form.deliveryFiles">作为本需求的交付附件</label></div>
+<section v-if="form.files.length" class="attachment-edit-list" aria-label="附件列表">
+  <div class="attachment-edit-head" aria-hidden="true"><span>附件名称</span><span>附件用途</span><span>权限设置</span><span>操作</span></div>
+  <ul class="attachment-edit-items" role="list">
+    <li class="file-edit attachment-edit-item" v-for="(f,i) in form.files" :key="f.id">
+      <div class="attachment-edit-row">
+        <strong class="attachment-edit-name" :title="f.name">{{f.name}}</strong>
+        <fieldset class="attachment-usages" :aria-label="'附件用途：'+f.name"><div class="attachment-usage-options"><label v-for="usage in usageOptions(f.usage)" :key="usage" class="tick"><input type="checkbox" :checked="hasUsage(f.usage, usage)" @change="toggleUsage(f, usage, $event.target.checked)">{{usage}}</label></div></fieldset>
+        <label class="tick attachment-inherit"><input type="checkbox" :checked="f.inherit" @change="setInherit(f,$event.target.checked)">继承资料默认权限</label>
+        <button type="button" @click="form.files.splice(i,1)" class="icon-btn attachment-remove" :aria-label="'移除附件：'+f.name" title="移除附件"><ic n="X" :size="15"/></button>
+      </div>
+      <div v-if="!f.inherit" class="attachment-edit-scopes"><label>查看范围</label><rule-editor :catalog="a.audienceCatalog" v-model="f.view"/><label>下载范围</label><rule-editor :catalog="a.audienceCatalog" v-model="f.download"/></div>
+      <label v-if="form.req" class="tick attachment-delivery"><input type="checkbox" :value="f.id" v-model="form.deliveryFiles">作为本需求的交付附件</label>
+    </li>
+  </ul>
+</section>
 <div class="scope-group"><strong>送审流程 · {{matchedFlow.name}}</strong><p>{{matchedFlow.steps.map(s=>s.name+'（'+(s.reviewerName || (s.bg || form.bg)+' 审核人')+'）').join(' → ')}}</p></div>
-<p v-if="form.files.length" class="notice">本表单有 {{form.files.length}} 个附件。点击「提交审核」后，审核人才能在待审核队列中看到这份资料。</p>
 <details v-if="form.files.length"><summary>权限效果预览</summary><div class="form-cols"><label>身份<select v-model="sim.role"><option>伙伴</option><option>员工</option></select></label><label v-for="(v,k) in {bg:'BG',region:'区域'}">{{v}}<input v-model="sim[k]"></label><label v-if="sim.role==='员工'">岗位<select v-model="sim.job"><option>售前</option><option>售后</option><option>销售</option></select></label><label v-if="sim.role==='伙伴'">伙伴企业 ID<input v-model="sim.companyId"></label><label>国家<select v-model="sim.country"><option v-for="o in a.audienceCatalog.countries" :value="o.value">{{o.label}}</option></select></label><label>伙伴类型<select v-model="sim.channel"><option value="">未指定</option><option v-for="o in partnerTypesFor(a.audienceCatalog,sim.bg.trim())" :key="o.value" :value="o.value">{{o.label}}</option></select></label></div><p v-for="f in form.files">{{f.name}} · {{simulate(f)}}</p></details><p class="error-text" v-if="localError">{{localError}}</p><div class="action-row"><button type="button" class="btn" :disabled="busy||uploading" @click="save(false)">保存草稿</button><button class="btn red" :disabled="busy||uploading">提交审核</button></div></form>
 <template v-if="view==='cancelSchedule'"><h2>取消定时发布</h2><p>《{{review.title}}》原定 {{releaseTime(review.publishAt)}} 发布。取消后会退回编辑，需重新提交审核。</p><button class="btn" :disabled="busy" @click="action({op:'cancelSchedule',id:review.id,publishAt:review.publishAt}).then(ok=>ok&&back())">确认取消排期</button></template>
 <template v-if="view==='withdraw'"><h2>下架资料</h2><p>《{{review.title}}》v{{review.version}} 下架后，系统会通知下载过此版本的用户停止使用。</p><label>替代资料（可选）<select v-model="replacementId"><option value="">暂无替代资料</option><option v-for="m in a.published.filter(x=>x.id!==review.id && x.published && can('withdraw',x.bg) && (!x.expires || x.expires>=new Date().toISOString().slice(0,10)))" :value="m.id">{{m.title}} · v{{m.version}}</option></select></label><label>原因<textarea v-model.trim="comment"></textarea></label><button class="btn red" :disabled="busy||!comment" @click="action({op:'withdraw',id:review.id,version:review.version,replacementId,comment}).then(ok=>ok&&back())">确认下架</button></template>
 <template v-if="view==='req'&&r"><h2>{{r.title}}</h2><p class="lead">{{r.purpose}}</p><div class="meta-line">{{r.id}} · {{r.name}} · {{t(r.status)}} · {{r.owner||'待分派'}}</div><p class="notice">期望格式：{{r.format||'不限'}} · 期望日期：{{r.due||'未指定'}} · {{r.external?'需要对客外发':r.needDownload?'需要下载':'可预览'}}</p><p v-if="r.searchContext" class="meta-line">{{Object.values(r.searchContext).filter(v=>v && v!=='全部').join(' · ')}}</p><p class="meta-line">{{[r.country,r.channel,r.promised?'承诺交付 '+r.promised:''].filter(Boolean).join(' · ')}}</p><p v-if="r.parentId" class="notice">已合并至 {{r.parentId}} <button class="btn mini" @click="startReq(a.queue.find(x=>x.id===r.parentId))">打开主需求</button></p><p v-for="child in a.queue.filter(x=>x.parentId===r.id)" class="meta-line">关联需求 · {{child.id}} · {{child.name}} · {{child.status}}</p><ol class="steps"><li v-for="h in r.history">{{h.action}}<small>{{h.name}} · {{date(h.at)}}</small></li></ol>
 <template v-if="!r.parentId && !['已交付','已关闭'].includes(r.status)"><div v-if="can('demand',r.bg)" class="content-ops"><label>承诺交付日期<input v-model="promiseDate" type="date"></label><button class="btn mini" :disabled="busy||!promiseDate" @click="action({op:'planDemand',id:r.id,promised:promiseDate})">保存并通知</button><label>合并同类需求<select v-model="mergeChild"><option value="">选择并入本需求的记录</option><option v-for="x in a.queue.filter(x=>x.bg===r.bg && x.id!==r.id && !x.parentId && ['待受理','处理中','待补充'].includes(x.status))" :value="x.id">{{x.title}} · {{x.name}} · {{x.id}}</option></select></label><button class="btn mini" :disabled="busy||!mergeChild" @click="action({op:'mergeDemand',id:r.id,childId:mergeChild}).then(ok=>ok&&(mergeChild=''))">合并制作</button></div><div class="action-row"><button v-if="can('demand',r.bg)" class="btn" @click="handle('claim')">我来处理</button><button v-if="can('edit',r.bg)" class="btn dark" @click="edit(null,r.id)">按需求制作资料</button></div><div class="form" v-if="can('assign',r.bg)"><label>分派给<input v-model="assignTo" placeholder="维护人名称"></label><button class="btn" :disabled="!assignTo" @click="handle('assign')">分派</button></div><details v-if="can('demand',r.bg)"><summary>关联已发布资料交付</summary><select v-model="delivery" @change="fileIds=[]"><option value="">选择资料</option><option v-for="m in a.published.filter(x=>x.published)" :value="m.id">{{m.title}}</option></select><label class="tick" v-for="f in (dm?dm.files:[])"><input type="checkbox" :value="f.id" v-model="fileIds">{{f.name}}</label><button class="btn red" :disabled="!fileIds.length||busy" @click="handle('deliver')">交付并通知</button></details><label v-if="can('demand',r.bg)">处理说明<textarea v-model.trim="comment" rows="2"></textarea></label><div class="action-row"><button v-if="can('demand',r.bg)" class="btn" :disabled="!comment||busy" @click="handle('ask')">请提交人补充</button><button v-if="can('demand',r.bg)" class="btn" :disabled="!comment||busy" @click="handle('decline')">暂不制作并回复</button></div></template></template>
-<form class="form" v-if="view==='pack'" @submit.prevent="submitKit"><h2>编排场景包</h2><label>名称<input required v-model="pack.title"></label><label>介绍<textarea required v-model="pack.intro"></textarea></label><div class="form-cols"><label>封面<select v-model="pack.img"><option v-for="v in ['hero',...images]">{{v}}</option></select></label><label>使用场景<select v-model="pack.task"><option v-for="v in tasks">{{v}}</option></select></label></div><label>使用步骤（每行一个）<textarea v-model="steps" required></textarea></label><label>引用资料</label><label class="tick" v-for="m in a.published.filter(x=>x.published)"><input type="checkbox" :value="m.id" v-model="pack.refs">{{m.title}}</label><button class="btn red" :disabled="busy">提交审核</button></form>
+<section v-if="view==='packStatus'" class="form" aria-labelledby="pack-status-title">
+  <h2 id="pack-status-title">{{reviewPack.active===false ? '启用场景包' : '停用场景包'}}</h2>
+  <p>《{{reviewPack.title}}》{{reviewPack.active===false ? '启用后恢复前台展示，仍按资料访问权限显示。' : '停用后不再在前台展示，场景包内容及引用资料不会被删除。'}}</p>
+  <div class="action-row"><button type="button" class="btn" @click="back" :disabled="busy">取消</button><button type="button" class="btn red" :disabled="busy" @click="action({op:'setPackActive',id:reviewPack.id,active:reviewPack.active===false}).then(ok=>ok&&back())">{{reviewPack.active===false ? '确认启用' : '确认停用'}}</button></div>
+</section>
+<form class="form" v-if="view==='pack'" @submit.prevent="submitKit"><h2>{{pack.baseId || pack.id ? '修改场景包' : '新增场景包'}}</h2><label>名称<input required v-model="pack.title"></label><label>介绍<textarea required v-model="pack.intro"></textarea></label><div class="form-cols"><label>封面<select v-model="pack.img"><option v-for="v in ['hero',...images]">{{v}}</option></select></label><label>使用场景<select v-model="pack.task"><option v-for="v in tasks">{{v}}</option></select></label></div><label>使用步骤（每行一个）<textarea v-model="steps" required></textarea></label><div role="group" aria-labelledby="pack-refs-label"><strong id="pack-refs-label">引用资料</strong><div class="pack-ref-grid"><label class="tick" v-for="m in a.published.filter(x=>x.published)" :key="m.id"><input type="checkbox" :value="m.id" v-model="pack.refs"><span>{{m.title}}</span></label></div></div><button class="btn red" :disabled="busy">提交审核</button></form>
 <template v-if="view==='packReview'"><h2>{{reviewPack.title}}</h2><p>{{reviewPack.intro}}</p><ol class="steps"><li v-for="s in reviewPack.steps">{{s}}</li></ol><p v-for="m in a.published.filter(x=>reviewPack.refs.includes(x.id))">{{m.title}}</p><template v-if="isRev&&reviewPack.author!==d.user.id"><label>审核意见<textarea v-model="comment"></textarea></label><div class="action-row"><button class="btn" :disabled="!comment||busy" @click="action({op:'packReview',id:reviewPack.id,approve:false,comment}).then(ok=>ok&&back())">退回</button><button class="btn red" :disabled="busy" @click="action({op:'packReview',id:reviewPack.id,approve:true}).then(ok=>ok&&back())">发布场景包</button></div></template></template></section></div></div>

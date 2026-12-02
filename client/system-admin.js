@@ -18,7 +18,9 @@ export default {
     error: "",
     transfer: null,
     permissions,
-    roleMenuGroups,
+    roleMenuGroups: roleMenuGroups
+      .map(([label, items]) => [label, items.filter(([, , , id]) => id !== "pending-uploads")])
+      .filter(([, items]) => items.length),
   }),
   computed: {
     allRoleMenuItems() {

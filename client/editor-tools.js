@@ -1,28 +1,4 @@
-import { call,card } from "./shared.js";
-
-export const audienceCheck = {
-  props:["material","accounts"],components:{"resource-card":card},
-  data(){return {account:"",result:null,loading:false,error:"",seq:0};},
-  watch:{account(){this.check();}},
-  methods:{
-    async check(){
-      const seq=++this.seq;
-      this.result=null;this.error="";
-      if(!this.account){this.loading=false;return;}
-      this.loading=true;
-      try {
-        const res=await call("admin/audience-preview",{id:this.material.id,userId:this.account});
-        if(seq===this.seq)this.result=res;
-      } catch(e){if(seq===this.seq)this.error=e.message;}
-      finally{if(seq===this.seq)this.loading=false;}
-    }
-  },
-  template:`<div class="content-ops"><h3>按账号核对发布效果</h3>
-  <label>目标账号<select v-model="account"><option value="">选择销售或伙伴账号</option><option v-for="p in accounts.filter(p=>p.bgs.includes(material.bg))" :value="p.id">{{p.name}} · {{p.id}}</option></select></label>
-  <p v-if="loading">正在核对权限…</p><p v-if="error" role="alert">{{error}}</p>
-  <template v-if="result"><resource-card v-if="result.card" :m="result.card" :readonly="true" :preview-cover="result.card.coverId?'/api/admin/card-cover?id='+encodeURIComponent(material.id):''"/><p v-else class="notice">此账号看不到该资料卡片。</p>
-  <ul><li v-for="f in result.files">{{f.name}} · {{f.reason}}</li></ul></template></div>`
-};
+import { call } from "./shared.js";
 export const reviewRecord={
   props:["material","accounts","busy"],
   data(){return {owner:this.material.ownerId || "",date:this.material.reviewOn || ""};},

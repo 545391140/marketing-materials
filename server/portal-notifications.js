@@ -1,5 +1,6 @@
 // PC and OA consume the same durable business event and deduplicate by event ID.
 import { canReview } from "../shared/approval.js";
+import { hasUsage } from "../shared/attachment-usage.js";
 import { effective } from "./roles.js";
 import { visible } from "./access.js";
 import { has } from "../shared/permissions.js";
@@ -57,7 +58,7 @@ export async function sendPortalNotifications(
             (f) =>
               f.id === id &&
               (!delivery.needDownload || f.canDownload) &&
-              (!delivery.external || (f.canDownload && f.usage === "可发客户"))
+              (!delivery.external || (f.canDownload && hasUsage(f.usage, "可发客户")))
           )
         );
       if (

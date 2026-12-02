@@ -1,9 +1,10 @@
-import { audienceCheck,reviewRecord,gapPanel } from "./editor-tools.js";
+import { reviewRecord,gapPanel } from "./editor-tools.js";
 import { languages } from "../shared/discovery.js";
+import { attachmentUsages, hasUsage, storageUsage, usageList } from "../shared/attachment-usage.js";
 import systemAdmin from "./system-admin.js";
 import {has,any,menus,materialCaps} from "../shared/permissions.js";
 import flowConfig from "./flow-config.js";
-import { selectFlow, currentStep, canReview } from "../shared/approval.js";
+import { selectFlow, currentStep, canReview, defaultFlow } from "../shared/approval.js";
 import { rules, call, date, tasks } from "./shared.js";
 import { MAX_UPLOAD_MB, MAX_UPLOAD_BYTES, UPLOAD_SIZE_MESSAGE } from "../shared/upload.js";
 import { ruleEditor, reviewScope, scopePicker, partnerTypesFor } from "./audience.js";
@@ -41,7 +42,7 @@ const blank = () => ({
 export default {
   template,
   props: ["d", "busy"],
-  components: { audienceCheck,reviewRecord,gapPanel,ruleEditor, reviewScope, scopePicker, flowConfig, systemAdmin },
+  components: { reviewRecord,gapPanel,ruleEditor, reviewScope, scopePicker, flowConfig, systemAdmin },
   data() {
     return {
       sim: { role: "伙伴", job:"售前", companyId:"", bg: "EBG", region: "东南亚", country: "TH", channel: "经销" },
@@ -86,6 +87,21 @@ export default {
     maxUploadMb() { return MAX_UPLOAD_MB; },
     canSeeReviewHistory() {
       return this.review && any(this.d.user,materialCaps,this.review.bg);
+    },
+    approvalProgress() {
+      const m = this.review;
+      if (!m) return null;
+      const completed = m.completedApproval || (m.state === "待定时发布" && m.approval);
+      const flow = completed || m.approval || (m.state === "待审核" ? {...defaultFlow, index: 0} : null);
+      if (!flow?.steps.length) return null;
+      return {
+        name: flow.name === defaultFlow.name ? "" : flow.name,
+        steps: flow.steps.map((step, i) => {
+          const status = completed || i < flow.index ? "approved" : i > flow.index ? "pending" :
+            m.state === "已退回" ? "returned" : m.state === "待审核" ? "current" : "pending";
+          return {...step, status, label: {approved: "已完成", current: "当前审批节点", pending: "待审批", returned: "已退回"}[status]};
+        }),
+      };
     },
     detailFields() {
       const m = this.review;
@@ -159,7 +175,6 @@ export default {
     },
     workItems() {
       return [
-        { title: "待整理附件", count: this.a.pendingUploads.length, section: "待整理附件", icon: "UploadCloud" },
         { title: "待受理需求", count: this.a.queue.filter((r) => r.status === "待受理").length, section: "需求池", filter: "待受理", icon: "Inbox" },
         { title: "待我审核", count: this.a.drafts.filter(d=>canReview(d,this.d.user)).length + this.a.packDrafts.filter(d=>d.state==="待审核" && d.author!==this.d.user.id && this.can("review",d.bg)).length, section: "发布审核", icon: "ShieldCheck" },
         ...["待内容复核","待定时发布", "已退回", "即将到期", "已过期", "证据待复核"].map((title) => ({
@@ -206,6 +221,19 @@ export default {
     }},
   },
   methods: {
+    hasUsage,
+    usageText(value) { return usageList(value).join("、") || "—"; },
+    usageOptions(value) { return hasUsage(value, "内部学习") ? [...attachmentUsages, "内部学习"] : attachmentUsages; },
+    toggleUsage(file, usage, checked) {
+      const current = usageList(file.usage);
+      const list = checked
+        ? (usage === "仅内部" || usage === "内部学习" ? [usage] : [...current.filter(x => x !== "仅内部" && x !== "内部学习" && x !== usage), usage])
+        : current.filter(x => x !== usage);
+      file.usage = storageUsage(list);
+      if (!hasUsage(file.usage, "可发客户")) {
+        this.$set(file, "customerDownload", false);
+      }
+    },
     partnerTypesFor,
     routeMenu(section) {
       const item = this.menuGroups.flatMap(([, items]) => items).find(item => item[0] === section);
@@ -260,6 +288,12 @@ export default {
       return this.$root.tx(v);
     },
     date,
+    fileSize(bytes) {
+      if (!Number.isFinite(bytes) || bytes < 0) return "—";
+      if (bytes < 1024) return `${bytes} B`;
+      if (bytes < 1048576) return `${(bytes / 1024).toFixed(1)} KB`;
+      return `${(bytes / 1048576).toFixed(1)} MB`;
+    },
     releaseTime(value) {
       return value ? new Date(value).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "long" }) : "终审通过后立即发布";
     },
@@ -492,7 +526,7 @@ export default {
         this.back();
     },
     peek(m, f) {
-      this.$root.previewFile(m, f, true);
+      this.$root.previewFile(m, f, this.view === "review" || !!m.draft);
     },
     startReq(r) {
       this.reqId = r.id; this.mergeChild=""; this.promiseDate=r.promised||"";

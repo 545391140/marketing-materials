@@ -1,4 +1,5 @@
 import { has } from "../shared/permissions.js";
+import { hasUsage } from "../shared/attachment-usage.js";
 import { shareable, downloadableToCustomer, need, uid, visible } from "./access.js";
 import { recipient, update } from "./db.js";
 import { effective } from "./roles.js";
@@ -50,7 +51,12 @@ export async function createLink(env,ctx,scoped,input) {
     const versions=s.shareVersions ||= {};
     const key=versionKey(m.id,m.version);
     versions[key] ??= {id:m.id,title:m.title,bg:m.bg,published:true,version:m.version,expires:m.expires,
-      proofId:m.proofId,proofVersion:m.proofVersion,files:m.files.filter(f=>f.customerShare && f.usage==="可发客户")};
+      proofId:m.proofId,proofVersion:m.proofVersion,files:m.files.filter(f=>hasUsage(f.usage, "可发客户"))};
+    // Older snapshots of this same version excluded files without the former opt-in.
+    const pinned = versions[key];
+    for (const f of m.files) {
+      if (files.includes(f.id) && !pinned.files.some(old => old.id === f.id)) pinned.files.push(f);
+    }
     const link={id,token,mid:m.id,title:m.title,owner:u.id,version:m.version,files,downloads,
       created:new Date(now).toISOString(),expiresAt};
     (s.customerShares ||= []).unshift(link);
@@ -75,7 +81,7 @@ export function updateSharedVersions(s,m) {
     if(!m.published){link.revoked=new Date().toISOString();continue;}
     const pinned=s.shareVersions[versionKey(m.id,link.version)];
     const disabled=pinned.files.filter(f=>link.files.includes(f.id) &&
-      !m.files.some(x=>slotId(x)===slotId(f) && x.usage==="可发客户" && x.customerShare));
+      !m.files.some(x=>slotId(x)===slotId(f) && hasUsage(x.usage, "可发客户")));
     link.blocked=[...new Set([...(link.blocked||[]),...disabled.map(f=>f.id)])];
     if(notified.has(link.owner)) continue;
     notified.add(link.owner);

@@ -112,11 +112,11 @@ new Vue({
         this.toast(e.message);
       }
     },
-    async previewFile(m, f) {
+    async previewFile(m, f, draft = true) {
       const view = { title: f.name, loading: true };
       this.preview = view;
       try {
-        const result = await readPreview(fileUrl(m, f, "preview", true), f);
+        const result = await readPreview(fileUrl(m, f, "preview", draft), f);
         if (this.preview === view) this.preview = { ...view, ...result, loading: false };
       } catch (e) {
         if (this.preview === view) this.preview = { ...view, text: e.message, loading: false };

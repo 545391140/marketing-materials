@@ -49,6 +49,7 @@ const app = new Vue({
   template: shell.replace("<!--OVERLAYS-->", overlays),
   data() {
     return {
+      cardsOnly: new URLSearchParams(location.search).get('view') === 'cards',
       page: "discover",
       tab: "我的收藏",
       modal: "",
@@ -82,6 +83,7 @@ const app = new Vue({
       previewSeq: 0,
       previewFullscreen: false,
       share: {},
+      shareMaterialId: "",
       toastTimer: null,
       focusReturn: null,
       taskNames: tasks,
@@ -143,8 +145,11 @@ const app = new Vue({
     material() {
       return this.d?.materials.find((m) => m.id === this.detailId);
     },
+    shareTarget() {
+      return this.modal === "share" ? this.d?.materials.find(m => m.id === this.shareMaterialId) : this.material;
+    },
     canShareMaterial() {
-      return this.canFront("personal") && !!this.material?.files.some(f => f.canShare);
+      return this.canShareResource(this.shareTarget);
     },
     kit() {
       return this.d?.packs.find((k) => k.id === this.kitId);
@@ -217,7 +222,7 @@ const app = new Vue({
   watch: {
     detailId() { this.share = {}; },
     modal(v, old) {
-      if (v !== "detail") this.share = {};
+      if (v !== "detail" && v !== "share") this.share = {};
       if (old === "preview" && v !== "preview") this.exitPreviewFullscreen();
       document.body.classList.toggle("lock", !!v);
       this.err = "";
@@ -284,9 +289,19 @@ const app = new Vue({
       this.due = this.d.prefs.deadline;
       this.notes = this.d.prefs.notes;
     },
-    async shareMaterial() {
-      const m = this.material;
-      if (!this.canShareMaterial || this.share.pending) return;
+    canShareResource(m) {
+      return this.canFront("personal") && !!m?.files.some(f => f.canShare);
+    },
+    openCardShare(m, button) {
+      if (this.modal || !this.canShareResource(m)) return;
+      this.share = {};
+      this.shareMaterialId = m.id;
+      this.modal = "share";
+      this.$nextTick(() => { this.focusReturn = button; });
+      this.shareMaterial(m);
+    },
+    async shareMaterial(m = this.material) {
+      if (!this.canShareResource(m) || this.share.pending) return;
       if (this.share.path) {
         this.share.open = !this.share.open;
         return;

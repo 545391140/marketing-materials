@@ -122,7 +122,7 @@ export const menus = (u) =>
   groups
     .map(([group, items]) => [
       group,
-      items.filter(([, , keys, id]) => id === "roles" ? u?.root && has(u, "roles") :
-        (u?.scopes || []).some(s => s.menuIds ? s.menuIds.includes(id) : keys.some(k => s.caps.includes(k)))),
+      items.filter(([, , keys, id]) => id !== "pending-uploads" && (id === "roles" ? u?.root && has(u, "roles") :
+        (u?.scopes || []).some(s => s.menuIds ? s.menuIds.includes(id) : keys.some(k => s.caps.includes(k))))),
     ])
     .filter(([, items]) => items.length);

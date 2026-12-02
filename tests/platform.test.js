@@ -144,6 +144,10 @@ test("catalog rename preserves material references and disabling only blocks new
   const updated = (await h.data()).admin;
   assert.deepEqual(updated.library.entries.category.find(x=>x.name===renamed),{name:renamed,description:"目录说明",active:false});
   assert.equal(updated.published.find(m=>m.id===base.id).cat,renamed);
+  await h.user("partner");
+  const visible = await h.data();
+  assert.equal(visible.materials.find(m=>m.id===base.id).cat,renamed);
+  assert(!visible.library.catalog.category.includes(renamed));
   await h.user("editor");
   const prior = (await h.data()).admin.published.find(m=>m.id===base.id);
   const save = {...prior,op:"save",id:"",mid:prior.id,submit:false};
@@ -157,6 +161,67 @@ test("catalog rename preserves material references and disabling only blocks new
   await h.act({op:"library",kind:"category",originalName:renamed,name:renamed,active:true});
   await h.user("editor");
   await h.act(draft);
+});
+
+test("门户资料库目录按配置顺序返回启用名称，并隔离没有资料库菜单的角色", async () => {
+  const h = harness();
+  const portalState = async () => {
+    const response = await h.get("/api/portal/state");
+    assert.equal(response.status,200);
+    return response.json();
+  };
+  const baseline = await portalState();
+  const kinds = {type:"type",category:"cat",product:"product",solution:"solution"};
+  assert.deepEqual(Object.keys(baseline.library.catalog),Object.keys(kinds));
+  await h.user("admin");
+  const adminCatalog = (await h.data()).admin.library.entries;
+  const added = "测试启用目录", renamed = "测试启用目录（改名）", last = "测试末尾目录";
+  for (const kind of Object.keys(kinds)) {
+    assert.deepEqual(baseline.library.catalog[kind],adminCatalog[kind].filter(row=>row.active!==false).map(row=>row.name));
+    await h.act({op:"library",kind,name:added,description:"后台目录说明",fields:["后台扩展字段"]});
+    await h.act({op:"library",kind,name:last});
+  }
+  await h.user("partner");
+  const created = await portalState();
+  assert.equal(created.admin,null);
+  assert.deepEqual(created.materials,baseline.materials);
+  for (const [kind,field] of Object.entries(kinds)) {
+    assert.deepEqual(created.library.catalog[kind],[...baseline.library.catalog[kind],added,last]);
+    assert(!created.materials.some(m=>m[field]===added));
+  }
+  await h.user("admin");
+  for (const kind of Object.keys(kinds)) await h.act({op:"library",kind,originalName:added,name:renamed});
+  await h.user("partner");
+  const updated = await portalState();
+  for (const kind of Object.keys(kinds)) {
+    assert.deepEqual(updated.library.catalog[kind],[...baseline.library.catalog[kind],renamed,last]);
+  }
+  await h.user("admin");
+  for (const kind of Object.keys(kinds)) await h.act({op:"library",kind,originalName:renamed,name:renamed,active:false});
+  await h.user("partner");
+  const disabled = await portalState();
+  for (const kind of Object.keys(kinds)) {
+    assert.deepEqual(disabled.library.catalog[kind],[...baseline.library.catalog[kind],last]);
+  }
+  await h.user("admin");
+  for (const kind of Object.keys(kinds)) await h.act({op:"library",kind,originalName:renamed,name:renamed,active:true});
+  const saveRole = {op:"saveRole",name:"仅场景包",menuIds:["portal-kits"]};
+  await h.act(saveRole);
+  const role = (await h.data()).admin.system.roles.find(r=>r.name===saveRole.name);
+  await h.act({op:"assignRoles",userId:"partner",bg:"EBG",ids:[role.id],version:0});
+  await h.user("partner");
+  const isolated = await portalState();
+  assert.deepEqual(isolated.user.scopes[0].menuIds,["portal-kits"]);
+  assert.equal(isolated.user.scopes[0].caps.includes("browse"),true);
+  assert.deepEqual(isolated.library.catalog,{type:[],category:[],product:[],solution:[]});
+  assert.deepEqual(isolated.materials,baseline.materials);
+  assert.deepEqual(isolated.library.types,baseline.library.types);
+  assert.deepEqual(isolated.library.categories,baseline.library.categories);
+  await h.user("admin");
+  await h.act({...saveRole,id:role.id,version:role.version,menuIds:["resources"]});
+  await h.user("partner");
+  const enabled = await portalState();
+  assert.deepEqual(enabled.library.catalog,updated.library.catalog);
 });
 
 test("signing dictionaries drive material metadata and BG-specific permissions", async (t) => {
@@ -400,8 +465,8 @@ test("released interface mounts and navigates the library, attachments, request 
   assert.match(bundle.getAttribute("href"), /\/api\/file-bundle\?m=/);
   assert.equal(actions.querySelector(".material-share-btn"), null);
   const corner = doc.querySelector(".detail-corner-actions");
-  assert.equal(corner.querySelector(".material-share-btn"), null);
-  assert.equal(doc.querySelector("#material-share-panel"), null);
+  assert.ok(corner.querySelector(".material-share-btn"));
+  assert.equal(corner.querySelector(".material-share-btn").getAttribute("aria-expanded"), "false");
   corner.querySelector('[aria-label="关闭"]').click();
   doc.querySelector(".request-banner button").click();
   await wait(10);
@@ -436,6 +501,9 @@ test("released interface mounts and navigates the library, attachments, request 
   };
   assert.equal(adminLocation.hash, "#/materials");
   const tableStudio = doc.querySelector(".studio").__vue__;
+  assert(!tableStudio.availableSections.includes("待整理附件"));
+  assert(!tableStudio.workItems.some(item => item.section === "待整理附件"));
+  assert.doesNotMatch(doc.querySelector(".rail").textContent, /待整理附件/);
   tableStudio.edit();
   tableStudio.$set(tableStudio.form, "coverId", "test-uploaded-cover");
   await tableStudio.$nextTick();
@@ -498,7 +566,14 @@ test("released interface mounts and navigates the library, attachments, request 
   assert.equal(detail.querySelector("h2").textContent, "查看资料");
   assert.equal(detail.querySelector("dd").textContent, retailRow.title);
   assert.equal(detail.querySelector(".form-cols dt").textContent, "资料类型");
-  assert.equal(detail.querySelectorAll(".file-edit").length, retailRow.files.length);
+  const attachmentTable = detail.querySelector('.detail-attachment-table');
+  assert.deepEqual([...attachmentTable.querySelectorAll('thead th')].map(el => el.textContent), ['附件名称', '附件用途', '类型 / 大小', '权限设置', '客户分享', '操作']);
+  assert.deepEqual([...attachmentTable.querySelectorAll('.detail-attachment th')].map(el => el.textContent), Array.from(retailRow.files, f => f.name));
+  const scopeDetails = attachmentTable.querySelector('.detail-attachment details');
+  scopeDetails.querySelector('summary').click();
+  assert.equal(scopeDetails.open, true);
+  assert.match(scopeDetails.textContent, /可查看.*可下载/s);
+  assert.equal(detail.querySelectorAll('.detail-attachment button[aria-label^="预览附件："]').length, retailRow.files.length);
   assert(detail.querySelector(".audience-panel"));
   assert.match(detail.textContent, /流转记录/);
   tableStudio.historyRows = [
@@ -508,7 +583,15 @@ test("released interface mounts and navigates the library, attachments, request 
     {action:"提交审核", name:"测试编辑", date:"2026-11-21T08:00:00Z"},
   ];
   await tableStudio.$nextTick();
-  const events = [...detail.querySelectorAll(".history-timeline > li")];
+  const history = detail.querySelector("details.material-history");
+  const historyToggle = history.querySelector(":scope > summary");
+  assert.equal(historyToggle.textContent.trim(), "流转记录");
+  assert.equal(history.open, true);
+  historyToggle.click();
+  assert.equal(history.open, false);
+  historyToggle.click();
+  assert.equal(history.open, true);
+  const events = [...history.querySelectorAll(".history-timeline > li")];
   assert.deepEqual(events.map(event => event.querySelector("strong").textContent), ["审核发布 v1", "终审通过，等待定时发布", "节点通过：产品审核", "提交审核"]);
   assert.deepEqual(events.map(event => event.classList.contains("history-event-approved")), [true, true, false, false]);
   assert.equal(events[0].querySelector("time").dateTime, "2026-11-22T08:00:00Z");
@@ -520,7 +603,7 @@ test("released interface mounts and navigates the library, attachments, request 
   assert.equal(detail.querySelector(".history-note").textContent, "周宁");
   assert.equal(detail.querySelector(".history-timeline time").dateTime, "2026-11-30T05:36:52Z");
   assert.doesNotMatch(detail.querySelector(".history-timeline").textContent, /2027-02-28/);
-  assert.equal(detail.querySelector("form,input,select,textarea,button"), null);
+  assert.equal(detail.querySelector('form,input,select,textarea,button:not([aria-label^="预览附件："])'), null);
   doc.querySelector(".studio-main > .text-btn").click();
   await tableStudio.$nextTick();
   assert(doc.querySelector('[aria-label="资料管理列表"]'));
@@ -564,6 +647,20 @@ test("released interface mounts and navigates the library, attachments, request 
   const studio = doc.querySelector(".studio").__vue__;
   const base = studio.a.published.find((m) => m.id === "retail");
   studio.edit(base);
+  await studio.$nextTick();
+  const use = name => [...doc.querySelector('.file-edit .attachment-usage-options').querySelectorAll('label')].find(el => el.textContent.trim() === name).querySelector('input');
+  if (!use('伙伴学习').checked) { use('伙伴学习').click(); await studio.$nextTick(); }
+  if (!use('可发客户').checked) { use('可发客户').click(); await studio.$nextTick(); }
+  assert.equal(use('伙伴学习').checked, true);
+  assert.equal(use('可发客户').checked, true);
+  use('仅内部').click();
+  await studio.$nextTick();
+  assert.equal(use('伙伴学习').checked, false);
+  assert.equal(use('可发客户').checked, false);
+  assert.equal(studio.form.files[0].customerDownload, false);
+  use('伙伴学习').click();
+  await studio.$nextTick();
+  assert.equal(use('仅内部').checked, false);
   const audience = [{role:"伙伴",bg:"EBG",region:"东南亚",country:["TH"],channel:["经销"]}];
   studio.form.defaultView = audience;
   studio.form.defaultDownload = [];
@@ -586,9 +683,35 @@ test("released interface mounts and navigates the library, attachments, request 
   assert.deepEqual(displayedFields.slice(0,2), ['资料名称','简介']);
   assert(displayedFields.includes('有效期') && displayedFields.includes('下次内容复核'));
   assert(reviewDetail.querySelector('.detail-cover'));
-  assert(reviewDetail.querySelector('.file-edit summary'));
+  assert(reviewDetail.querySelector('.detail-attachment-table .detail-attachment summary'));
   assert(reviewDetail.querySelector('.material-history'));
-  assert.match(reviewDetail.querySelector('[aria-labelledby="approval-detail-title"]').textContent, /退回修改/);
+  const approvalActions = reviewDetail.querySelector('[aria-label="审核操作"]');
+  assert.doesNotMatch(approvalActions.textContent, /标准发布审核/);
+  assert.doesNotMatch(approvalActions.textContent, /按账号核对发布效果|选择销售或伙伴账号/);
+  const progress = reviewDetail.querySelector('.material-history .approval-progress');
+  assert.match(progress.querySelector('[aria-current="step"]').textContent, /当前审批节点/);
+  const originalReview = reviewStudio.review;
+  reviewStudio.review = {...originalReview, approval: {name: '实际方案审批', index: 1,
+    steps: [{name: '产品审核'}, {name: '方案审核'}, {name: '终审'}]}};
+  const displayedSteps = () => Array.from(progress.querySelectorAll('li'), step => [
+    step.querySelector('strong').textContent, step.querySelector('.approval-step-status').textContent, step.classList[1],
+  ]);
+  await reviewStudio.$nextTick();
+  assert.deepEqual(displayedSteps(), [
+    ['产品审核', '已完成', 'history-event-approved'],
+    ['方案审核', '当前审批节点', 'history-event-current'],
+    ['终审', '待审批', 'history-event-pending'],
+  ]);
+  reviewStudio.review.state = '已退回';
+  await reviewStudio.$nextTick();
+  assert.equal(progress.querySelector('[aria-current="step"]'), null);
+  assert.equal(displayedSteps()[1][1], '已退回');
+  reviewStudio.review.state = '待定时发布';
+  await reviewStudio.$nextTick();
+  assert.deepEqual(displayedSteps().map(step => step[1]), ['已完成', '已完成', '已完成']);
+  reviewStudio.review = originalReview;
+  await reviewStudio.$nextTick();
+  assert.match(approvalActions.textContent, /退回修改/);
   const scopeText = reviewDetail.querySelector(".review-scope").textContent;
   assert.match(scopeText,/新增授权组.*国家 泰国 · 伙伴类型 经销商/);
   assert.match(scopeText,/移除授权组.*国家 全部/);
@@ -923,6 +1046,32 @@ test("scene kits go through independent review and hide inaccessible references"
     (await h.data()).packs.find((k) => k.title === "试点拜访包").refs,
     ["campus"],
   );
+  const original = (await h.data()).packs.find(k => k.title === '试点拜访包');
+  await h.act({op: 'setPackActive', id: original.id, active: false}, 403);
+  const revision = {op: 'savePack', baseId: original.id, title: '更新后的拜访包', intro: original.intro,
+    steps: original.steps, refs: ['campus'], img: original.img};
+  await h.user('editor');
+  await h.act(revision);
+  const updatedDraft = (await h.data()).admin.packDrafts.find(k => k.baseId === original.id);
+  assert(updatedDraft);
+  await h.act(revision, 409);
+  await h.user('partner');
+  assert.equal((await h.data()).packs.find(k => k.id === original.id).title, original.title);
+  await h.user('editor');
+  await h.act({op: 'setPackActive', id: original.id, active: false});
+  await h.user('reviewer');
+  await h.act({op: 'packReview', id: updatedDraft.id, approve: true});
+  await h.user('partner');
+  const hidden = await h.data();
+  assert(!hidden.packs.some(k => k.id === original.id));
+  assert(hidden.materials.some(m => m.id === 'campus'));
+  await h.user('editor');
+  const disabled = (await h.data()).admin.packs.find(k => k.id === original.id);
+  assert.equal(disabled.active, false);
+  assert.equal(disabled.title, revision.title);
+  await h.act({op: 'setPackActive', id: original.id, active: true});
+  await h.user('partner');
+  assert.equal((await h.data()).packs.find(k => k.id === original.id).title, revision.title);
 });
 
 test("portal message adapter retries failures with one stable delivery key", async () => {
@@ -1276,6 +1425,10 @@ test("configured product, solution and type routes are scoped, frozen per submis
   const published = admin.published.find((m) => m.id === draft.mid);
   assert.equal(published.product, rule.product);
   assert.equal(published.approval, undefined);
+  assert.deepEqual(published.completedApproval, {
+    name: draft.approval.name,
+    steps: draft.approval.steps.map(({name, reviewerName}) => ({name, reviewerName})),
+  });
 });
 
 test("role grants govern menus, role approval, revocation, diagnostic, transfer and direct download", async()=>{
@@ -1487,7 +1640,7 @@ test("late final approval releases immediately and scheduled demand delivery wai
   assert.equal((await h.data()).admin.published.find(m => m.id === base.id).version, base.version + 2);
 });
 
-test("target account preview, search context, merged delivery, opportunity versions and dated reviews", async () => {
+test("audience preview is retired; search context, merged delivery, opportunity versions and dated reviews remain", async () => {
   const {matchesMaterial}=await import("../shared/discovery.js");
   const h=harness();
   await h.data();
@@ -1513,19 +1666,14 @@ test("target account preview, search context, merged delivery, opportunity versi
     files:[{id:file.id,inherit:true,usage:"可发客户"}]};
   await h.act(save);
   const draft=(await h.data()).admin.drafts[0];
-  const target=async (id,userId)=>(await h.get("/api/admin/audience-preview",{id,userId})).json();
-  const est=await target(draft.id,"partner");
-  assert.equal(est.card.title,"手册");assert.equal(est.card.files[0].canDownload,true);
-  const denied=await target(draft.id,"partnerVn");
-  assert.equal(denied.card,null);assert.match(denied.files[0].reason,/国家/);
+  assert.equal((await h.get("/api/admin/audience-preview",{id:draft.id,userId:"partner"})).status,404);
   await h.user("reviewer");await h.act({op:"review",id:draft.id,approve:true});
   await h.user("partner");
   const d=await h.data(),m=d.materials.find(m=>m.id===draft.mid);
-  assert.deepEqual(est.card.files,m.files);
+  assert.equal(m.title,"手册");assert.equal(m.files[0].canDownload,true);
   assert(matchesMaterial(m,filters));assert(matchesMaterial(m,{query:"rgx100"}));
   assert(!matchesMaterial(m,{query:"rgx100",language:"ไทย"}));
   assert.equal(d.requests[0].status,"已交付");
-  assert.equal((await h.get("/api/admin/audience-preview",{id:m.id,userId:"partnerVn"})).status,403);
   await h.act({op:"createOpportunity",name:"学校"});
   await h.act({op:"createOpportunity",name:"门店"});
   const list=(await h.data()).opportunities[0];
@@ -1756,8 +1904,8 @@ test("anonymous customer links pin selected files and enforce live rights for ev
   const annex=await upload("客户附件.txt","customer annex");
   const internal=await upload("培训.txt","private training");
   const rules=[{role:"伙伴",bg:"EBG",region:"东南亚",channel:"集成",country:["VN"]}];
-  const spec={...first,inherit:true,usage:"可发客户",customerShare:true,customerDownload:true};
-  const extra={...annex,inherit:true,usage:"可发客户",customerShare:true};
+  const spec={...first,inherit:true,usage:["伙伴学习","可发客户"],customerDownload:true};
+  const extra={...annex,inherit:true,usage:"可发客户",customerShare:false};
   const training={...internal,inherit:true,usage:"伙伴学习"};
   const base={op:"save",title:"固定版本",summary:"方案",cat:"园区网络",type:"客户案例",bg:"EBG",
     defaultView:rules,defaultDownload:rules,submit:true};
@@ -1767,6 +1915,10 @@ test("anonymous customer links pin selected files and enforce live rights for ev
     const draft=(await h.data()).admin.drafts[0];
     await h.user("reviewer");await h.act({op:"review",id:draft.id,approve:true});
     return draft.mid;
+  }
+  await h.user("editor");
+  for (const usage of [[], ["仅内部", "可发客户"], ["伙伴学习", "伙伴学习"], "仅内部"]) {
+    await h.act({...base, files: [{...spec, usage}]}, 400);
   }
   const mid=await publish("",[spec,extra,training]);
   const payload={mid,version:1,files:[first.id,annex.id],downloads:[],days:1};
@@ -1823,6 +1975,28 @@ test("anonymous customer links pin selected files and enforce live rights for ev
     const shares=(await h.data()).shares;
     assert.equal(shares.length,before+1);
     assert.equal(shares.find(x=>x.path===url.value).expiresAt,new Date(start+7*86400000).toISOString());
+    w.navigator.clipboard.writeText=async text=>{copied=text;};
+    const routed = new Promise(resolve => w.addEventListener('hashchange', resolve, {once:true}));
+    w.location.hash = '#/library';
+    await routed;
+    await w.document.querySelector('#app').__vue__.$nextTick();
+    const cardShare=await waitFor('.resource .card-share-btn[aria-label="分享给客户：固定版本"]');
+    assert.equal(cardShare.textContent.trim(),"");
+    assert.ok(cardShare.querySelector("svg"));
+    assert.match(cardShare.closest('.resource').querySelector('.market-meta').textContent.trim(), /^v\d+$/);
+    const pageHash=w.location.hash;
+    cardShare.focus();
+    cardShare.click();cardShare.click();
+    const cardUrl=await waitFor('.card-share-dialog #material-share-url');
+    assert.equal(w.location.hash,pageHash);
+    assert.equal(w.document.querySelector('.detail-corner-actions'),null);
+    assert.equal(posts,2);
+    assert.deepEqual(submission,{mid,version:1,files:[first.id,annex.id],downloads:[],days:7});
+    w.document.querySelector('.card-share-dialog .material-share-copy button').click();
+    assert.equal(copied,cardUrl.value);
+    w.document.querySelector('.dialog > .xbtn').click();
+    await new Promise(resolve=>setTimeout(resolve,0));
+    assert.equal(w.document.activeElement,cardShare);
   } finally {w.close();}
   const previewOnly=await make();
   const view=(record,mode="info",fid="")=>guest(record.path+"?mode="+mode+"&f="+fid);
@@ -1855,7 +2029,7 @@ test("anonymous customer links pin selected files and enforce live rights for ev
   await h.act({op:"assignRoles",userId:"partnerVn",bg:"EBG",ids:[role.id],version:0});
   assert.equal((await view(link)).status,404);
   await h.act({op:"assignRoles",userId:"partnerVn",bg:"EBG",ids:["viewer"],version:1});
-  await publish(mid,[{...revision,replaces:undefined,customerDownload:false},{...extra,customerShare:false},training]);
+  await publish(mid,[{...revision,replaces:undefined,customerDownload:false},{...extra,usage:"伙伴学习"},training]);
   assert.deepEqual((await (await view(link)).json()).files.map(f=>f.id),[first.id]);
   assert.equal((await view(link,"download",first.id)).status,403);
   assert.equal((await view(link,"preview",annex.id)).status,404);
