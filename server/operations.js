@@ -48,27 +48,57 @@ export function editOpportunity(s,u,a) {
   if (item) Object.assign(item,{version:m.version,title:m.title});
   else list.items.push({key:uid(),mid:m.id,version:m.version,title:m.title});
 }
+const shanghaiDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone:"Asia/Shanghai", year:"numeric", month:"2-digit", day:"2-digit",
+});
+function reportWindow() {
+  const today = shanghaiDate.format(Date.now());
+  const start = new Date(today + "T00:00:00Z");
+  start.setUTCDate(start.getUTCDate() - 29);
+  return {first:start.toISOString().slice(0,10), today};
+}
+
+// The partner platform searches these displayed fields and supports product, solution and favorites filters.
+function matchesPartnerSearch(m, filters, favorites) {
+  if (filters.favorites && !favorites.includes(m.id)) return false;
+  for (const key of ["type","cat","industry","product","solution","language"]) {
+    if (filters[key] && m[key] !== filters[key]) return false;
+  }
+  const query = filters.query.toLowerCase();
+  return [m.title,m.en,m.summary,m.type,m.cat,m.product,m.solution]
+    .some(value => value?.toLowerCase().includes(query));
+}
 export function recordSearch(s,u,a) {
   need(has(u,"browse"),403,"没有资料库权限");
   const filters = searchContext(a.filters);
+  const partner = a.source === "partner-platform";
+  if (partner) {
+    if (!filters.query) return;
+    for (const key of ["industry","product","solution"]) filters[key] = str(a.filters?.[key],240);
+    filters.favorites = a.filters?.favorites === true;
+  }
   if (!filters.query && !Object.entries(filters).some(([k,v])=>k!=="query" && v && v!=="全部")) return;
-  if (s.materials.some(m => { const view=visible(m,u,s.materials); return view && matchesMaterial(view,filters); })) return;
+  if (s.materials.some(m => {
+    const view = visible(m,u,s.materials);
+    return view && (partner ? matchesPartnerSearch(view,filters,s.users[u.id]?.fav || []) : matchesMaterial(view,filters));
+  })) return;
   const bg=u.scopes.find(g=>has(u,"browse",g.bg))?.bg;
   const term=filters.query || Object.values(filters).filter(v=>v && v!=="全部").join(" / ");
-  const rows=s.searchMisses ||= [], today=day();
+  const {first,today} = reportWindow();
+  const rows=s.searchMisses ||= [];
   const row=rows.find(r=>r.day===today && r.bg===bg && r.term===term);
   if (row) row.count++;
   else rows.push({day:today,bg,term,count:1});
-  const cutoff=new Date(Date.now()-30*864e5).toISOString().slice(0,10);
-  s.searchMisses=rows.filter(r=>r.day>=cutoff);
+  s.searchMisses=rows.filter(r=>r.day>=first);
 }
 export function gapReport(s,c,env) {
   const scope = bg => has(c.u,"gaps",bg);
-  const cutoff=new Date(Date.now()-30*864e5).toISOString().slice(0,10);
+  const {first,today} = reportWindow();
+  const inWindow = date => date >= first && date <= today;
   const terms = new Map(), demand = new Map(), inaccessible=[];
-  for (const r of s.searchMisses || []) if(scope(r.bg) && r.day>=cutoff)
+  for (const r of s.searchMisses || []) if(scope(r.bg) && inWindow(r.day))
     terms.set(r.term,(terms.get(r.term)||0)+r.count);
-  for (const r of s.requests) if(scope(r.bg) && r.created.slice(0,10)>=cutoff) {
+  for (const r of s.requests) if(scope(r.bg) && inWindow(shanghaiDate.format(new Date(r.created)))) {
     const key=[r.country || "未登记国家",r.channel || "未登记伙伴类型",r.searchContext?.query || r.title].join(" · ");
     demand.set(key,(demand.get(key)||0)+1);
   }

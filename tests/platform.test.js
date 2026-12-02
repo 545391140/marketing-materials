@@ -1681,6 +1681,34 @@ test("late final approval releases immediately and scheduled demand delivery wai
   assert.equal((await h.data()).admin.published.find(m => m.id === base.id).version, base.version + 2);
 });
 
+test("gap report includes exactly 30 Shanghai dates for both searches and requests", async t => {
+  const before = Date.parse("2033-11-02T23:59:59.999+08:00");
+  t.mock.timers.enable({apis:["Date"], now:before});
+  const h = harness();
+  for (const [time,label] of [[before,"前一天"],[before+1,"首日"],[Date.parse("2033-12-02T00:00:00+08:00"),"今天"]]) {
+    t.mock.timers.setTime(time);
+    await h.act({op:"searchMiss",filters:{query:label+"边界测试"}});
+    await h.act({op:"request",title:label,purpose:"边界测试"});
+  }
+  await h.user("admin");
+  const report = await (await h.get("/api/admin/gaps")).json();
+  assert.deepEqual(report.terms.map(r=>r.label).sort(), ["今天边界测试","首日边界测试"].sort());
+  assert.deepEqual(report.demand.map(r=>r.label.split(" · ").at(-1)).sort(), ["今天","首日"].sort());
+});
+
+test("partner-platform search misses respect visible results and the active catalog filters", async () => {
+  const h = harness();
+  const reportSearch = filters => h.act({op:"searchMiss",source:"partner-platform",filters});
+  const material = (await h.data()).materials.find(m=>m.id==="campus");
+  await reportSearch({query:" "});
+  await reportSearch({query:material.title});
+  await reportSearch({query:material.title,product:"其他产品"});
+  await reportSearch({query:material.title,industry:"其他行业"});
+  await h.user("admin");
+  const report = await (await h.get("/api/admin/gaps")).json();
+  assert.deepEqual(report.terms,[{label:material.title,count:2}]);
+});
+
 test("audience preview is retired; search context, merged delivery, opportunity versions and dated reviews remain", async () => {
   const {matchesMaterial}=await import("../shared/discovery.js");
   const h=harness();
