@@ -39,7 +39,9 @@ async function bundleApp(side) {
     built.outputFiles[0].contents,
     "application/javascript"
   );
-  add("/style.css", (await fs.readFile("client/style.css", "utf8")) + "\n" + (await fs.readFile("client/preview.css", "utf8")), "text/css");
+  const styles = ["client/style.css", "client/preview.css"];
+  if (admin) styles.push("client/admin.css");
+  add("/style.css", (await Promise.all(styles.map(file => fs.readFile(file, "utf8")))).join("\n"), "text/css");
   for (const name of ["pdf.min.mjs", "pdf.worker.min.mjs"])
     add("/" + name, await fs.readFile("node_modules/pdfjs-dist/build/" + name), "application/javascript");
   let html = await fs.readFile("client/index.html", "utf8");

@@ -33,7 +33,8 @@ export async function saveFlow(s, ctx, env, input) {
     need(label, 400, "每个审批节点都要填写名称");
     const roleId=str(step?.roleId);
     const role=roleId && roleList(s).find(r=>r.id===roleId && r.caps.includes("review"));
-    need(!roleId || (role && !reviewerId),400,"请指定一个有审批权限的业务角色或人员");
+    const keepInactive = !input.active && prior?.steps.some(node => node.roleId === roleId);
+    need(!roleId || (role && (role.active || keepInactive) && !reviewerId),400,"请指定一个有审批权限的业务角色或人员");
     let reviewerName = role?.name || "";
     if (reviewerId && input.active) {
       const reviewer = await recipient(ctx, env, reviewerId);

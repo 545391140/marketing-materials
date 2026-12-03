@@ -34,8 +34,10 @@ export default {
       return this.admin.system || { accounts: [], roles: [] };
     },
     allowedRoles() {
+      const assigned = this.person?.scopes.find(scope => scope.bg === this.bg)?.ids || [];
       return this.system.roles.filter(
         (r) =>
+          (r.active !== false || assigned.includes(r.id)) &&
           (this.person?.role !== "partner" ||
             r.caps.every((k) => front.includes(k))) &&
           (this.user.root ||
@@ -81,6 +83,11 @@ export default {
       this.role = r
         ? { ...r, menuIds: [...r.menuIds], originalMenus: [...r.menuIds] }
         : { id: "", name: "", menuIds: [] };
+    },
+    deleteRole(role) {
+      if (window.confirm("确认删除角色「" + role.name + "」？该角色的用户授权将一并移除。")) {
+        return this.save({ op: "deleteRole", id: role.id, version: role.version });
+      }
     },
     allRoleMenusSelected(items) {
       return items.every(item => this.role.menuIds.includes(item[3]));

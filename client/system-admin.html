@@ -1,3 +1,5 @@
+<div class="system-section">
+<studio-heading v-if="section==='角色管理'" :title="section" :create-label="role ? '' : '新建业务角色'" :busy="busy" @create="editRole(null)"/>
 <div class="system-admin">
 <template v-if="section==='用户管理'">
   <template v-if="!person">
@@ -11,7 +13,7 @@
             <td>{{p.employeeNo || '—'}}</td>
             <td>{{p.workEmail || '—'}}</td>
             <td>{{p.org || '—'}}</td>
-            <td class="admin-nowrap"><span class="badge">{{p.active===false?'已停用':'有效'}}</span></td>
+            <td class="admin-nowrap"><span class="badge" :data-state="p.active===false?'已停用':'有效'">{{p.active===false?'已停用':'有效'}}</span></td>
             <td>{{p.scopes.map(s=>s.bg).join('、') || '—'}}</td>
             <td><span v-if="p.root">平台管理员</span><template v-else-if="p.scopes.length"><div v-for="scope in p.scopes" :key="scope.bg">{{names(scope.ids)}}</div></template><span v-else>—</span></td>
             <td><div class="admin-actions"><button type="button" class="btn mini" :aria-label="'查看授权：' + p.name" @click="select(p)">查看授权</button></div></td>
@@ -25,22 +27,26 @@
     <label>授权 BG<select v-model="bg" @change="pick"><option v-for="g in person.scopes">{{g.bg}}</option></select></label>
     <p v-for="g in person.grants.filter(g=>g.bg===bg)" class="meta-line">{{g.bg}} · {{g.region}} · {{g.country || '未指定国家'}} · {{g.channel}}</p>
     <p v-if="person.root" class="notice">平台管理员由部署配置指定。</p>
-    <p v-else-if="!mayAssign" class="muted">{{names(ids)}} · 当前账号仅可查阅此用户</p><div v-else class="user-role-grid" role="group" aria-label="可分配角色"><label v-for="r in allowedRoles" :key="r.id" class="tick"><input type="checkbox" :value="r.id" v-model="ids"><span>{{r.name}}</span></label></div>
+    <p v-else-if="!mayAssign" class="muted">{{names(ids)}} · 当前账号仅可查阅此用户</p><div v-else class="user-role-grid" role="group" aria-label="可分配角色"><label v-for="r in allowedRoles" :key="r.id" class="tick"><input type="checkbox" :value="r.id" v-model="ids" :disabled="r.active===false && !ids.includes(r.id)"><span>{{r.name}}{{r.active===false?'（已停用）':''}}</span></label></div>
     <div class="action-row"><button v-if="mayAssign" class="btn red" :disabled="busy">保存授权</button><button type="button" class="btn" @click="person=null">返回用户列表</button></div>
   </form>
 </template>
 <template v-if="section==='角色管理'">
   <template v-if="!role">
-    <div class="tools-row"><button type="button" class="btn red" @click="editRole(null)">新建业务角色</button></div>
     <div v-if="system.roles.length" class="admin-table-wrap" tabindex="0" role="region" aria-label="业务角色列表">
       <table class="admin-table">
-        <thead><tr><th scope="col">角色名称</th><th scope="col">角色类型</th><th scope="col">已授权菜单</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th scope="col">角色名称</th><th scope="col">角色类型</th><th scope="col">状态</th><th scope="col">已授权菜单</th><th scope="col">操作</th></tr></thead>
         <tbody>
           <tr v-for="r in system.roles" :key="r.id">
             <th scope="row">{{r.name}}</th>
             <td class="admin-nowrap"><span class="badge">{{r.builtin?'内置':'自定义'}}</span></td>
+            <td><span class="badge" :data-state="r.active?'启用':'停用'">{{r.active?'启用':'停用'}}</span></td>
             <td>{{menuNames(r)}}</td>
-            <td><div class="admin-actions"><button type="button" class="btn mini" :aria-label="(r.builtin?'查看角色：':'编辑角色：') + r.name" @click="editRole(r)">{{r.builtin?'查看角色':'编辑角色'}}</button></div></td>
+            <td><div class="admin-actions">
+              <button type="button" class="btn mini" :disabled="busy" :aria-label="'编辑角色：'+r.name" @click="editRole(r)">编辑</button>
+              <button type="button" class="btn mini" :disabled="busy" :aria-label="(r.active?'停用角色：':'启用角色：')+r.name" @click="save({op:'setRoleActive',id:r.id,version:r.version,active:!r.active})">{{r.active?'停用':'启用'}}</button>
+              <button type="button" class="btn mini" :disabled="busy" :aria-label="'删除角色：'+r.name" @click="deleteRole(r)">删除</button>
+            </div></td>
           </tr>
         </tbody>
       </table>
@@ -78,4 +84,4 @@
   <p v-else class="empty">暂无在途审批</p>
   <form v-if="transfer" class="form" @submit.prevent="save({op:'reassignStep',id:transfer.id,token:transfer.approval ? transfer.approval.token : '',to,comment:reason})"><h3>{{transfer.title}}</h3>
   <label>接收人业务账号 ID<input required v-model.trim="to"></label><label>转派原因<textarea required v-model.trim="reason"></textarea></label><button class="btn red" :disabled="busy">确认转派</button></form>
-</template></div>
+</template></div></div>

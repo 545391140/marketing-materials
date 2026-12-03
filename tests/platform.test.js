@@ -118,6 +118,46 @@ test("built-in roles can be updated in place without reassigning existing users"
   await h.act({...change,version:matches[0].version},403);
 });
 
+test("role lifecycle suspends and restores grants, rejects stale changes, and removes deleted roles", async () => {
+  const h = harness();
+  await h.user("admin");
+  const name = "角色生命周期验证";
+  await h.act({op:"saveRole", name, menuIds:["gaps"]});
+  const lookup = async id => (await h.data()).admin.system.roles.find(r => r.id === id);
+  const role = (await h.data()).admin.system.roles.find(r => r.name === name);
+  const assign = {op:"assignRoles", userId:"sales", bg:"EBG", ids:[role.id], version:0};
+  const toggle = {op:"setRoleActive", id:role.id, active:false, version:role.version};
+  await h.act(assign);
+  await h.act(toggle);
+  await h.act(toggle, 409);
+  await h.act({...assign, userId:"editor"}, 400);
+  await h.user("sales");
+  assert.equal((await h.get("/api/admin/gaps")).status, 403);
+  assert.deepEqual((await h.data()).user.scopes[0].ids, []);
+  await h.act({...toggle, active:true, version:2}, 403);
+  await h.act({op:"deleteRole", id:role.id, version:2}, 403);
+  await h.user("admin");
+  await h.act({op:"saveRole", id:role.id, version:2, name:name+"改名", menuIds:["gaps"]});
+  assert.equal((await lookup(role.id)).active, false);
+  await h.act({...toggle, version:3, active:true});
+  await h.user("sales");
+  assert.equal((await h.get("/api/admin/gaps")).status, 200);
+  await h.user("admin");
+  await h.act({op:"deleteRole", id:role.id, version:4});
+  assert.equal(await lookup(role.id), undefined);
+  const user = (await h.data()).admin.system.accounts.find(p => p.id === "sales");
+  assert.deepEqual(user.scopes[0].ids, []);
+  assert.equal(user.version, 2);
+  await h.act({...assign, version:2}, 400);
+  await h.act({op:"setRoleActive", id:"editor", active:false, version:0});
+  await h.act({op:"setRoleActive", id:"editor", active:true, version:1});
+  await h.act({op:"deleteRole", id:"editor", version:2});
+  assert.equal(await lookup("editor"), undefined);
+  await h.act({op:"saveRole", id:"editor", version:3, name:"已删除角色"},409);
+  await h.user("editor");
+  assert.deepEqual((await h.data()).user.scopes[0].caps, []);
+});
+
 test("menu grants are saved server-side, grant all mapped operations, and revoke on role edit", async () => {
   const h = harness();
   await h.user("admin");
@@ -831,7 +871,7 @@ test("released interface mounts and navigates the library, attachments, request 
   dialog.querySelector("button[type=button]").click();
   await wait(10);
   assert.equal(doc.querySelector(".catalog-dialog"), null);
-  doc.querySelector(".catalog-toolbar button").click();
+  doc.querySelector(".studio-heading button").click();
   await wait(10);
   dialog = doc.querySelector(".catalog-dialog[open]");
   const input = dialog.querySelector("input");
@@ -856,7 +896,7 @@ test("released interface mounts and navigates the library, attachments, request 
     await root.$nextTick();
     assert.equal(tab.getAttribute("aria-selected"),"true");
     assert.notEqual(panel(tab).style.display,"none");
-    panel(tab).querySelector(".catalog-toolbar button").click();
+    doc.querySelector(".studio-heading button").click();
     await root.$nextTick();
     dialog = doc.querySelector(".catalog-dialog[open]");
     assert.equal(dialog.querySelector("h2").textContent.trim(),"新增"+tab.textContent.trim());
@@ -893,12 +933,12 @@ test("released interface mounts and navigates the library, attachments, request 
   tabs[4].click();
   await root.$nextTick();
   assert.match(panel(tabs[4]).textContent,/尚未配置签约字典/);
-  assert.equal(panel(tabs[4]).querySelector(".catalog-toolbar button"),null);
+  assert.equal(doc.querySelector(".studio-heading button"),null);
   const rail = [...doc.querySelectorAll('.rail button')];
   assert(!rail.some(b=>b.textContent.trim()==='菜单权限'));
   rail.find(b=>b.textContent.trim()==='角色管理').click();
   await root.$nextTick();
-  [...doc.querySelectorAll('.system-admin button')].find(b=>b.textContent.trim()==='新建业务角色').click();
+  [...doc.querySelectorAll('.studio-heading button')].find(b=>b.textContent.trim()==='新建业务角色').click();
   await root.$nextTick();
   const roleForm = doc.querySelector('.system-admin form');
   const roleName = roleForm.querySelector('input[required]');
@@ -940,7 +980,7 @@ test("released interface mounts and navigates the library, attachments, request 
   assert(groupInputs.every(input => doc.querySelector(`.system-admin input[value="${input.value}"]`).checked));
   [...doc.querySelectorAll('.system-admin button')].find(b=>b.textContent.trim()==='返回角色列表').click();
   await root.$nextTick();
-  doc.querySelector('button[aria-label="查看角色：内容编辑"]').click();
+  doc.querySelector('button[aria-label="编辑角色：内容编辑"]').click();
   await root.$nextTick();
   const builtinForm = doc.querySelector('.system-admin form');
   assert.doesNotMatch(builtinForm.textContent, /改为按菜单授权/);
@@ -951,7 +991,7 @@ test("released interface mounts and navigates the library, attachments, request 
   await root.$nextTick();
   builtinForm.querySelector('.action-row button').click();
   await wait(30);
-  doc.querySelector('button[aria-label="查看角色：内容编辑"]').click();
+  doc.querySelector('button[aria-label="编辑角色：内容编辑"]').click();
   await root.$nextTick();
   assert.equal(doc.querySelector('.system-admin input[value="catalog"]').checked,true);
   assert.deepEqual(errs, []);

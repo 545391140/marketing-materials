@@ -1,7 +1,8 @@
-<div class="flow-config">
+<div class="flow-section">
+  <studio-heading title="审批流程" :create-label="!form && canFlow() ? '新增流程' : ''" :busy="busy" @create="edit(null)"/>
+  <div class="flow-config">
   <template v-if="!form">
-    <div class="sec-head"><p>同一 BG 按优先级从小到大匹配，采用首条满足全部条件的启用流程。</p>
-      <button v-if="canFlow()" class="btn red" @click="edit(null)"><ic n="Plus"/>新增流程</button></div>
+    <p>同一 BG 按优先级从小到大匹配，采用首条满足全部条件的启用流程。</p>
     <div v-if="admin.approvalRules.length" class="admin-table-wrap" tabindex="0" role="region" aria-label="审批流程规则">
       <table class="admin-table">
         <thead><tr><th scope="col">流程名称</th><th scope="col">归属 BG</th><th scope="col">优先级</th><th scope="col">产品</th><th scope="col">方案</th><th scope="col">资料类型</th><th scope="col">审批顺序</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
@@ -14,7 +15,7 @@
             <td>{{rule.solution || '全部方案'}}</td>
             <td>{{rule.type || '全部类型'}}</td>
             <td>{{rule.steps.map(s=>s.name).join(' → ')}}</td>
-            <td class="admin-nowrap"><span class="badge">{{rule.active?'启用':'停用'}}</span></td>
+            <td class="admin-nowrap"><span class="badge" :data-state="rule.active?'启用':'停用'">{{rule.active?'启用':'停用'}}</span></td>
             <td><div v-if="canFlow(rule.bg)" class="admin-actions"><button type="button" class="btn mini" :aria-label="'编辑流程：' + rule.name" @click="edit(rule)">编辑流程</button></div><span v-else>—</span></td>
           </tr>
         </tbody>
@@ -30,7 +31,7 @@
             <th scope="row" class="admin-nowrap">{{setting.bg}}</th>
             <td>标准发布审核</td>
             <td>{{setting.enabled?'由归属 BG 的另一位审核人审批':'保留草稿，等待配置流程'}}</td>
-            <td class="admin-nowrap"><span class="badge">{{setting.enabled?'已启用':'已停用'}}</span></td>
+            <td class="admin-nowrap"><span class="badge" :data-state="setting.enabled?'已启用':'已停用'">{{setting.enabled?'已启用':'已停用'}}</span></td>
             <td><div class="admin-actions"><button type="button" class="btn mini" :disabled="busy" :aria-label="(setting.enabled?'停用':'启用') + ' ' + setting.bg + ' 的默认流程'" @click="$root.action({op:'setDefaultFlow',...setting,enabled:!setting.enabled},'默认流程已更新')">{{setting.enabled?'停用':'启用'}}</button></div></td>
           </tr>
         </tbody>
@@ -51,7 +52,7 @@
     <h3>审批顺序</h3>
     <fieldset v-for="(s,i) in form.steps" :key="i" class="scope-group"><legend>第 {{i+1}} 步</legend>
       <div class="form-cols"><label>节点名称<input required maxlength="100" v-model.trim="s.name"></label>
-        <label>节点审批 BG<select v-model="s.bg"><option value="">沿用归属 BG</option><option v-for="bg in admin.managementBgs.filter(bg=>canFlow(bg))">{{bg}}</option></select></label><label>审批业务角色<select aria-label="审批业务角色" v-model="s.roleId" @change="s.reviewerId=''"><option value="">按账号或 BG</option><option v-for="r in admin.reviewerRoles" :value="r.id">{{r.name}}</option></select></label>
+        <label>节点审批 BG<select v-model="s.bg"><option value="">沿用归属 BG</option><option v-for="bg in admin.managementBgs.filter(bg=>canFlow(bg))">{{bg}}</option></select></label><label>审批业务角色<select aria-label="审批业务角色" v-model="s.roleId" @change="s.reviewerId=''"><option value="">按账号或 BG</option><option v-if="s.roleId && !admin.reviewerRoles.some(r=>r.id===s.roleId)" :value="s.roleId" disabled>{{s.reviewerName || s.roleId}}（不可选）</option><option v-for="r in admin.reviewerRoles" :value="r.id">{{r.name}}</option></select></label>
         <label v-if="!s.roleId">审批账号<select aria-label="审批账号" v-model="s.reviewerId"><option value="">该 BG 任一审核人</option>
           <option v-for="p in admin.reviewerChoices.filter(p=>p.bgs.includes(s.bg || form.bg))" :value="p.id">{{p.name}} · {{p.id}}</option></select>
           </label></div>
@@ -64,4 +65,4 @@
     <p class="muted">保存后对下一次送审生效，正在审批的资料沿用提交时的节点。</p>
     <p v-if="error" class="error-text">{{error}}</p><div class="action-row"><button class="btn red" :disabled="busy">保存流程</button><button type="button" class="btn" @click="form=null">取消</button></div>
   </form>
-</div>
+</div></div>

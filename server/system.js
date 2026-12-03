@@ -23,7 +23,7 @@ export function systemView(s, c, env) {
       return {
         ...p,
         grants: p.grants.filter((g) => scopes.some((b) => b.bg === g.bg)),
-        scopes,
+        scopes: scopes.map(scope => ({ ...scope, ids: scope.assignedIds })),
         root: person.root,
         version: recordFor(s, p.id)?.version || 0,
       };
@@ -40,17 +40,40 @@ export function systemView(s, c, env) {
 }
 export async function administer(s, c, env, a) {
   const u = c.u;
-  if (a.op === "saveRole") {
+  if (["saveRole", "setRoleActive", "deleteRole"].includes(a.op)) {
     need(u.root, 403, "需要平台管理员权限");
     const list = s.businessRoles || (s.businessRoles = []),
       saved = list.find((v) => v.id === a.id),
       preset = builtins.find((v) => v.id === a.id),
       old = saved || (preset && {...preset, version: 0});
     need(
-      !a.id || (old && old.version === a.version),
+      (!a.id && a.op === "saveRole") || (old && !old.deleted && old.version === a.version),
       409,
       "角色已更新，请重新打开"
     );
+    if (a.op === "setRoleActive") {
+      need(typeof a.active === "boolean", 400, "请选择角色状态");
+      const patch = { active: a.active, version: old.version + 1 };
+      if (saved) Object.assign(saved, patch);
+      else list.push({ ...old, ...patch });
+      log(s, u, (a.active ? "启用角色 " : "停用角色 ") + old.name, old.id);
+      return;
+    }
+    if (a.op === "deleteRole") {
+      const usesRole = step => step.roleId === old.id;
+      need(!s.approvalRules?.some(rule => rule.steps.some(usesRole)), 409, "审批流程仍使用该角色，请先替换审批角色");
+      need(!s.drafts.some(d => d.state === "待审核" && d.approval?.steps.slice(d.approval.index).some(usesRole)), 409, "在途审批仍使用该角色，请先处理审批");
+      s.businessRoles = list.filter(r => r.id !== old.id);
+      // A tombstone keeps the default definition from reappearing on the next read.
+      if (preset) s.businessRoles.push({ id: old.id, deleted: true, version: old.version + 1 });
+      for (const assignment of s.assignments || []) {
+        const scopes = assignment.byBg.filter(scope => scope.ids.includes(old.id));
+        for (const scope of scopes) scope.ids = scope.ids.filter(id => id !== old.id);
+        if (scopes.length) assignment.version++;
+      }
+      log(s, u, "删除角色 " + old.name, old.id);
+      return;
+    }
     const name = str(a.name, 80);
     need(
       name && !roleList(s).some((v) => v.id !== old?.id && v.name === name),
@@ -120,13 +143,13 @@ export async function administer(s, c, env, a) {
   const old = recordFor(s, p.id);
   need((old?.version || 0) === a.version, 409, "该用户授权已更新");
   const catalog = roleList(s);
+  const before = effective(s, p, c, env).scopes.find(g => g.bg === a.bg).assignedIds;
   need(
     Array.isArray(a.ids) &&
-      a.ids.every((id) => catalog.some((r) => r.id === id)),
+      a.ids.every(id => catalog.some(r => r.id === id && (r.active || before.includes(id)))),
     400,
     "无效角色"
   );
-  const before = effective(s, p, c, env).scopes.find((g) => g.bg === a.bg).ids;
   if (!u.root) {
     need(p.id !== u.id, 403, "不能修改自己的授权");
     const protectedIds = catalog

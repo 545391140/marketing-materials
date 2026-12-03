@@ -4,6 +4,26 @@ import Studio from "./studio.js";
 import { call, fileUrl } from "./shared.js";
 import template from "./admin.html";
 
+Vue.component("studio-heading", {
+  props: ["title", "createLabel", "busy"],
+  mounted() { this.revealHeading(); },
+  watch: {
+    createLabel(label, previous) { if (label && !previous) this.$nextTick(this.revealHeading); },
+  },
+  methods: {
+    revealHeading() {
+      const bar = this.$root.$el.querySelector(".top");
+      if (window.scrollY > 0 && bar && this.$el.getBoundingClientRect().top < bar.getBoundingClientRect().bottom) {
+        window.scrollTo({ top: 0, behavior: "instant" });
+      }
+    },
+  },
+  template: `<header class="sec-head studio-heading"><h1>{{title}}</h1>
+    <button v-if="createLabel" type="button" class="btn red" :disabled="busy" @click="$emit('create')">
+      <ic n="Plus" :size="16" aria-hidden="true"/>{{createLabel}}
+    </button></header>`,
+});
+
 new Vue({
   el: "#app",
   template,

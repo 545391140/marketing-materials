@@ -85,6 +85,19 @@ export default {
     };
   },
   computed: {
+    createAction() {
+      if (this.section === "资料管理" && this.can("edit"))
+        return { label: this.t("新增资料"), run: () => this.edit() };
+      if (this.section === "场景包" && this.can("kitEdit"))
+        return { label: this.t("新增场景包"), run: () => this.editKit(null) };
+      if (this.section === "分类与类型" && this.can("catalog")) {
+        const tab = this.catalogTabs.find(tab => tab.kind === this.catalogKind);
+        if (tab.kind === "industry" && !this.industryChoices.length) return null;
+        return { label: tab.kind === "industry" ? "从签约字典添加行业" : "新增" + tab.label,
+          run: () => this.openLibrary(null, tab.kind) };
+      }
+      return null;
+    },
     industryChoices() {
       const entries = this.a.library.entries.industry;
       return (this.a.audienceCatalog.industries || []).filter(row =>
@@ -130,6 +143,7 @@ export default {
       ];
     },
     menuGroups(){return menus(this.d.user);},
+    currentGroup() { return this.menuGroups.find(([, items]) => items.some(item => item[0] === this.section))?.[0] || ""; },
     availableSections(){return this.menuGroups.flatMap(([,items])=>items.map(i=>i[0]));},
     a() {
       return this.d.admin;
@@ -192,12 +206,23 @@ export default {
         })),
       ].filter(w=>this.availableSections.includes(w.section));
     },
-    materialRows() {
+    matchingMaterials() {
       const keyword = this.q.trim().toLowerCase();
       return this.ledger.filter((m) =>
-        ["read","edit","withdraw"].some(key=>this.can(key,m.bg)) && this.matchesState(m, this.filter) && (!this.typeFilter || m.type === this.typeFilter) &&
+        ["read","edit","withdraw"].some(key=>this.can(key,m.bg)) && (!this.typeFilter || m.type === this.typeFilter) &&
         (!this.bgFilter || m.bg === this.bgFilter) &&
         [m.title, m.owner, m.cat, ...m.files.map((f) => f.name)].some((s) => s?.toLowerCase().includes(keyword)));
+    },
+    materialRows() {
+      return this.matchingMaterials.filter(m => this.matchesState(m, this.filter));
+    },
+    materialMetrics() {
+      return [
+        { label: "全部资料", filter: "", icon: "Library", color: "blue" },
+        { label: "已发布", filter: "已发布", icon: "CheckCircle2", color: "green" },
+        { label: "待审核", filter: "待审核", icon: "Clock3", color: "amber" },
+        { label: "草稿", filter: "草稿", icon: "PenLine", color: "violet" },
+      ].map(item => ({ ...item, count: this.matchingMaterials.filter(m => this.matchesState(m, item.filter)).length }));
     },
     r() {
       return this.a.queue.find((r) => r.id === this.reqId);

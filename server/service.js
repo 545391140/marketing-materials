@@ -184,7 +184,7 @@ export function snapshot(s, c, env, includeAdmin = true) {
       stalled:s.drafts.filter(d=>d.state==="待审核" && has(u,"transfer",d.bg) && !people(s,c).some(p=>
         p.active!==false && canReview(d,effective(s,p,c,env)))).map(d=>d.id),
       reviewerChoices:has(u,"flow") ? people(s,c).filter(p=>p.active!==false).map(p=>({id:p.id,name:p.name,bgs:effective(s,p,c,env).scopes.filter(g=>has(u,"flow",g.bg) && g.caps.includes("review")).map(g=>g.bg)})).filter(p=>p.bgs.length):[],
-      reviewerRoles:roleList(s).filter(r=>r.caps.includes("review")).map(({id,name})=>({id,name})),
+      reviewerRoles:roleList(s).filter(r=>r.active && r.caps.includes("review")).map(({id,name})=>({id,name})),
       audienceCatalog: audienceCatalog(c),
       accountOptions:directoryOptions(s,c,env),
       managementBgs: [...new Set(u.grants.map((g) => g.bg))],
@@ -385,7 +385,7 @@ export async function change(s, c, env, a) {
     material.viewCount = (material.viewCount ?? 0) + 1;
     return { viewCount: material.viewCount };
   }
-  if(["saveRole","assignRoles","syncDirectory"].includes(op)) return administer(s,c,env,a);
+  if(["saveRole","setRoleActive","deleteRole","assignRoles","syncDirectory"].includes(op)) return administer(s,c,env,a);
   const caps={fav:"personal",list:"personal",checklist:"personal",read:"personal",request:"request",reply:"request",
     planDemand:"demand",mergeDemand:"demand",contentReview:"edit",claim:"demand",assign:"assign",ask:"demand",decline:"demand",deliver:"demand",library:"catalog",savePack:"kitEdit",setPackActive:"kitEdit",
     packReview:"review",save:"edit",cancelSchedule:"edit",withdraw:"withdraw",review:"review",saveFlow:"flow",setDefaultFlow:"flow",reassignStep:"transfer"};

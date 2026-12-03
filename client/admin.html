@@ -1,6 +1,6 @@
 <div id="app" class="admin-app">
 <header class="top"><div class="top-in"><div class="brand"><strong>Ruijie</strong><i></i><span>资料管理端</span></div>
-<div v-if="d" class="head-actions"><button class="user-btn" @click="account=!account" :aria-expanded="String(account)"><span class="avatar">{{d.user.name.slice(-1)}}</span>{{d.user.name}}</button></div>
+<div v-if="d" class="head-actions"><a class="portal-link" href="/portal"><ic n="Compass" :size="16"/>营销资料中心<ic n="ArrowUpRight" :size="14"/></a><button class="user-btn" @click="account=!account" :aria-expanded="String(account)"><span class="avatar">{{d.user.name.slice(-1)}}</span>{{d.user.name}}<ic n="ChevronDown" :size="14"/></button></div>
 <div v-if="account && d" class="account-pop"><strong>{{d.user.name}}</strong><small>{{d.user.org}}</small><template v-if="d.demo"><div class="small-label">试用身份</div><button v-for="v in d.choices" @click="profile(v.id)">{{v.name}} · {{v.org}}</button></template></div></div></header>
 <button v-if="account" class="pop-back" @click="account=false" aria-label="关闭菜单"></button>
 <main v-if="d" class="wrap"><studio :key="d.user.id+JSON.stringify(d.user.scopes)" :d="d" :busy="busy"/></main>

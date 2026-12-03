@@ -9,9 +9,10 @@ export const roleList = (s) => {
     saved.delete(r.id);
     return result;
   });
-  return [...roles, ...saved.values()].map(r => ({
+  return [...roles, ...saved.values()].filter(r => !r.deleted).map(r => ({
     ...r,
     version: r.version ?? 0,
+    active: r.active !== false,
     menuIds: r.menuIds ?? legacyMenus(r.caps),
     legacy: !Array.isArray(r.menuIds),
     caps: Array.isArray(r.menuIds) ? capsForMenus(r.menuIds) : legacyCaps(r.caps),
@@ -44,7 +45,8 @@ export function effective(s, person, ctx, env) {
   const catalog = roleList(s);
   const scopes = [...new Set(person.grants.map((g) => g.bg))].map((bg) => {
     const ids = record?.byBg.find((b) => b.bg === bg)?.ids || base;
-    const roles = catalog.filter((r) => ids.includes(r.id));
+    const assigned = catalog.filter(r => ids.includes(r.id));
+    const roles = assigned.filter(r => r.active);
     const caps = root
       ? legacyCaps([...front, "read", "roles", "users", "diagnose", "audit", "flow", "catalog"])
       : [...new Set(roles.flatMap((r) => r.caps))].filter(
@@ -53,7 +55,7 @@ export function effective(s, person, ctx, env) {
     const menuIds = root ? [...legacyMenus(caps), "roles"] : [...new Set(roles.flatMap(r => r.menuIds))]
       .filter(id => roleMenuCatalog.get(id)?.[2].some(k => caps.includes(k)) &&
         (person.role !== "partner" || roleMenuCatalog.get(id)[2].every(k => front.includes(k))));
-    return { bg, ids, caps, menuIds };
+    return { bg, assignedIds: assigned.map(r => r.id), ids: roles.map(r => r.id), caps, menuIds };
   });
   return { ...person, scopes, root };
 }
