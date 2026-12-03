@@ -224,7 +224,8 @@ export async function api(req, env) {
         ctx.signingCatalog = await signingCatalog(env);
       }
       const result=await update(env, ns, (s) => change(s, scoped(s), env, a));
-      response=json(result?.blocked ? {ok:false, ...result} : {ok:true});
+      response=json(a.op === "viewMaterial" ? {ok:true, viewCount:result.viewCount}
+        : result?.blocked ? {ok:false, ...result} : {ok:true});
     } else if (req.method === "POST" && path === "/api/upload") {
       need(has(u,"edit"), 403, "无上传权限");
       need(

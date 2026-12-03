@@ -293,6 +293,7 @@ async function publishApproved(s, d, u, stageNote, comment, recipientUser) {
     meta.owner=prev.owner;meta.ownerId=prev.ownerId;meta.reviewOn=prev.reviewOn;
   }
   delete meta.baseReviewRevision;
+  const publishedAt = stamp();
   const m = {
     ...meta,reviewRevision:prev?.reviewRevision||0,
     completedApproval: approval?.steps.length ? {
@@ -302,7 +303,9 @@ async function publishApproved(s, d, u, stageNote, comment, recipientUser) {
     id: mid,
     published: true,
     version: baseVersion + 1,
-    updated: day(),
+    viewCount: prev?.viewCount ?? 0,
+    publishedAt,
+    updated: publishedAt.slice(0, 10),
   };
   s.materials = [m, ...s.materials.filter((x) => x.id !== mid)];
   s.drafts = s.drafts.filter((x) => x !== d);
@@ -376,6 +379,12 @@ export async function change(s, c, env, a) {
   if (op==="closeShare") return closeLink(s,c.u,a.id);
   if (["createOpportunity","saveOpportunityItem","removeOpportunityItem"].includes(op)) return editOpportunity(s,c.u,a);
   if (op==="searchMiss") return recordSearch(s,c.u,a);
+  if (op === "viewMaterial") {
+    const material = s.materials.find(m => m.id === a.id);
+    need(material && visible(material, c.u, s.materials), 404, "资料不可用");
+    material.viewCount = (material.viewCount ?? 0) + 1;
+    return { viewCount: material.viewCount };
+  }
   if(["saveRole","assignRoles","syncDirectory"].includes(op)) return administer(s,c,env,a);
   const caps={fav:"personal",list:"personal",checklist:"personal",read:"personal",request:"request",reply:"request",
     planDemand:"demand",mergeDemand:"demand",contentReview:"edit",claim:"demand",assign:"assign",ask:"demand",decline:"demand",deliver:"demand",library:"catalog",savePack:"kitEdit",setPackActive:"kitEdit",
@@ -429,6 +438,8 @@ export async function change(s, c, env, a) {
         )
       : null;
     if (a.subjectId) need(subject, 404, "资料不可用");
+    const submitterName = a.submitterName === undefined ? u.name : brief(a.submitterName);
+    need(submitterName, 400, "请填写提交人");
     const affiliation=u.grants[a.affiliation ?? 0];
     need(affiliation,400,"请选择有效签约关系");
     const r = {
@@ -444,7 +455,7 @@ export async function change(s, c, env, a) {
       needDownload: !!a.needDownload,
       bg: subject?.bg || affiliation.bg || "未分派",
       by: u.id, actorId:u.actorId || u.id, companyId:u.companyId,
-      name: u.name,
+      name: u.name, submitterName,
       owner: subject?.owner || "",
       status: "待受理",
       created: stamp(),

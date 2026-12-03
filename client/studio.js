@@ -166,7 +166,7 @@ export default {
           (r) =>
             (!this.filter || r.status === this.filter) &&
             (!this.mine || r.owner === this.d.user.name) &&
-            (!this.q || [r.title, r.name, r.id].join(" ").includes(this.q)),
+            (!this.q || [r.title, r.submitterName, r.name, r.id].join(" ").includes(this.q)),
         )
         .sort((x, y) => (x.due || "9999").localeCompare(y.due || "9999"));
     },

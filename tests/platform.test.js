@@ -78,6 +78,24 @@ function harness(env = backend()) {
     assert.equal((await get("/api/profile", { id })).status, 200);
   return { get, data, act, user, env, jar };
 }
+test("detail views are counted across sessions and only for visible published materials", async () => {
+  const env = { ...backend(), LOCAL_RUNTIME: true, LOCAL_WORKSPACE: "view-counts" };
+  const first = harness(env), second = harness(env);
+  await second.user("sales");
+  const id = (await first.data()).materials.find(m => m.id === "campus").id;
+  const view = { op: "viewMaterial", id };
+  const responses = await Promise.all([first.get("/api/actions", view), second.get("/api/actions", view)]);
+  const counts = await Promise.all(responses.map(async r => {
+    assert.equal(r.status, 200);
+    return (await r.json()).viewCount;
+  }));
+  assert.deepEqual(counts.sort(), [1, 2]);
+  await first.act({ ...view, id: "internal" }, 404);
+  await first.act({ ...view, id: "missing" }, 404);
+  assert.equal((await first.data()).materials.find(m => m.id === id).viewCount, 2);
+  assert.equal((await second.data()).materials.find(m => m.id === id).viewCount, 2);
+});
+
 test("built-in roles can be updated in place without reassigning existing users", async () => {
   const h = harness();
   await h.user("admin");
@@ -369,6 +387,22 @@ test("attachment ZIP includes only permitted originals and keeps duplicate names
   await h.act({op:"withdraw", id:draft.mid, comment:"下架测试"});
   await h.user("partnerVn");
   assert.equal((await h.get(url)).status, 404);
+});
+
+test("request submitter is a display name while ownership and reporting use the signed-in account", async () => {
+  const h = harness();
+  const { user } = await h.data();
+  const request = { op: "request", title: "测试需求", purpose: "核对提交人" };
+  await h.act({ ...request, submitterName: "  " }, 400);
+  await h.act(request);
+  await h.act({ ...request, submitterName: "  渠道企业 A  " });
+  const [custom, original] = (await h.data()).requests;
+  assert.equal(custom.submitterName, "渠道企业 A");
+  assert.equal(original.submitterName, user.name);
+  assert.equal(custom.by, user.id);
+  assert.equal(custom.name, user.name);
+  assert.equal(custom.country, original.country);
+  assert.equal(custom.channel, original.channel);
 });
 
 test("request, upload, independent review, deduplicated delivery, withdrawal and revocation", async () => {
@@ -1611,6 +1645,7 @@ test("scheduled releases wait for final approval and the deadline, then recall o
   await job;
   const persisted = JSON.parse(await (await env.BUCKET.get("state/schedule-test")).text());
   assert.equal(persisted.materials.find(m => m.id === draft.mid).version, 1);
+  assert.equal((await h.data()).materials.find(m => m.id === draft.mid).publishedAt, publishAt);
   assert.equal(await (await h.get(url)).text(), "投标附件内容");
   assert.equal(await (await h.get(url)).text(), "投标附件内容");
   await h.user("partner");
