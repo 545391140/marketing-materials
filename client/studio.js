@@ -174,14 +174,23 @@ export default {
         this.a.packDrafts.filter((x) => x.state === "待审核").length
       );
     },
+    matchingDemands() {
+      const keyword = this.q.trim().toLowerCase();
+      return this.a.queue.filter(r =>
+        (!this.mine || r.owner === this.d.user.name) &&
+        [r.title, r.purpose, r.submitterName, r.name, r.owner, r.id].some(value => value && value.toLowerCase().includes(keyword)));
+    },
+    demandMetrics() {
+      return [
+        {label: "全部需求", filter: "", icon: "Layers", color: "blue"},
+        {label: "待受理", filter: "待受理", icon: "Inbox", color: "amber"},
+        {label: "处理中", filter: "处理中", icon: "Clock3", color: "blue"},
+        {label: "待补充", filter: "待补充", icon: "MessagesSquare", color: "violet"},
+        {label: "已交付", filter: "已交付", icon: "CheckCircle2", color: "green"},
+      ].map(item => ({ ...item, count: this.matchingDemands.filter(r => !item.filter || r.status === item.filter).length }));
+    },
     queue() {
-      return this.a.queue
-        .filter(
-          (r) =>
-            (!this.filter || r.status === this.filter) &&
-            (!this.mine || r.owner === this.d.user.name) &&
-            (!this.q || [r.title, r.submitterName, r.name, r.id].join(" ").includes(this.q)),
-        )
+      return this.matchingDemands.filter(r => !this.filter || r.status === this.filter)
         .sort((x, y) => (x.due || "9999").localeCompare(y.due || "9999"));
     },
     ledger() {
@@ -322,6 +331,10 @@ export default {
       return this.$root.tx(v);
     },
     date,
+    demandOverdue(r) {
+      if (!r.promised || ["已交付", "已关闭"].includes(r.status)) return false;
+      return r.promised < new Date().toLocaleDateString("sv-SE");
+    },
     fileSize(bytes) {
       if (!Number.isFinite(bytes) || bytes < 0) return "—";
       if (bytes < 1024) return `${bytes} B`;

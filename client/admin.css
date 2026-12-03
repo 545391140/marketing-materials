@@ -144,3 +144,36 @@ body { background: var(--studio-canvas); color: var(--studio-ink); }
   .admin-app .brand span { font-size: 12px; }
   .admin-app .user-btn { font-size: 13px; gap: 4px; }
 }
+
+.demand-overview { grid-template-columns: repeat(5,minmax(0,1fr)); }
+.demand-table tbody th { width: 35%; }
+.demand-table tbody th strong { display: block; font-size: 14px; }
+.demand-excerpt { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; margin: 4px 0; color: #465d70; font-weight: 400; }
+.demand-table th small { font-weight: 400; }
+.demand-table td:last-child { white-space: nowrap; }
+.demand-detail { margin: 12px 0 18px; padding: clamp(16px,2vw,26px); background: white; border: 1px solid var(--studio-line); border-radius: 10px; overflow-wrap: anywhere; }
+.demand-detail-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.demand-detail-head h2 { margin: 0; }
+.demand-detail-head .badge { flex: none; }
+.demand-detail small, .demand-fields dt { color: var(--studio-muted); }
+.demand-detail h3 { margin: 18px 0 5px; font-size: 15px; }
+.demand-purpose { margin: 0; white-space: pre-wrap; }
+.demand-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,165px),1fr)); gap: 14px 20px; padding-top: 16px; margin: 16px 0 0; border-top: 1px solid var(--studio-line); }
+.demand-fields dt { font-size: 12px; }
+.demand-fields dd { margin: 3px 0 0; }
+.demand-table .demand-overdue, .demand-fields .demand-overdue { color: #a02f42; }
+@media (max-width: 950px) {
+  .demand-overview .metric-icon { display: none; }
+}
+@media (max-width: 700px) {
+  .demand-overview { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .admin-app .tools-row.demand-filters { flex-wrap: wrap; }
+  .demand-table, .demand-table tbody, .demand-table tr, .demand-table td, .demand-table tbody th { display: block; width: auto; min-width: 0; }
+  .demand-table thead { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+  .demand-table tbody tr { padding: 12px 14px; }
+  .studio-main .demand-table td, .studio-main .demand-table th { padding: 3px 0; }
+  .demand-table td[data-label]::before { content: attr(data-label); color: var(--studio-muted); font-size: 12px; }
+  .demand-table td[data-label] { display: grid; grid-template-columns: 65px minmax(0,1fr); align-items: baseline; }
+  .demand-table td[data-label] > small { grid-column: 2; }
+  .demand-table .badge { justify-self: start; }
+}

@@ -21,6 +21,11 @@
     <span class="metric-label">{{item.label}}</span><strong>{{item.count}}</strong><span class="metric-icon"><ic :n="item.icon" :size="21"/></span>
   </button>
 </div>
+<div v-if="section==='需求池'" class="material-overview demand-overview" role="group" aria-label="按需求状态筛选">
+  <button v-for="item in demandMetrics" :key="item.filter" type="button" :class="'metric-'+item.color" :aria-pressed="filter===item.filter" @click="filter=item.filter">
+    <span class="metric-label">{{t(item.label)}}</span><strong>{{item.count}}</strong><span class="metric-icon"><ic :n="item.icon" :size="20"/></span>
+  </button>
+</div>
 <p v-if="section==='运营待办' && !workItems.length" class="empty">暂无待办事项</p>
 <ul class="work-items" v-if="section==='运营待办' && workItems.length" aria-label="运营待办">
   <li v-for="w in workItems" :key="w.title"><button type="button" @click="openWork(w)">
@@ -28,7 +33,7 @@
   </button></li>
 </ul>
 <gap-panel v-if="section==='资料缺口报表'"/><system-admin v-if="['用户管理','角色管理','在途审批','权限诊断'].includes(section)" :key="section" :section="section" :admin="a" :user="d.user" :busy="busy"/>
-<div class="tools-row" :class="{'material-filters':section==='资料管理'}" v-if="['资料管理','需求池'].includes(section)"><label class="studio-search"><ic n="Search" :size="17"/><input v-model="q" :aria-label="section==='资料管理'?'搜索资料':'搜索需求'" :placeholder="section==='资料管理'?'搜索名称、文件名或负责人':t('搜索')"></label><select v-model="filter" aria-label="按状态筛选"><option value="">{{t('全部状态')}}</option><option v-for="v in (section==='资料管理'?['草稿','待审核','待定时发布','已发布','已下架','已退回','即将到期','待内容复核','已过期','证据待复核']:['待受理','处理中','合并处理中','待补充','审核中','待定时发布','已交付','已关闭'])" :value="v">{{t(v)}}</option></select><template v-if="section==='资料管理'"><select v-model="typeFilter" aria-label="按资料类型筛选"><option value="">全部类型</option><option v-for="t in a.library.types" :value="t.name">{{t.name}}</option></select><select v-model="bgFilter" aria-label="按 BG 筛选"><option value="">全部 BG</option><option v-for="bg in a.managementBgs">{{bg}}</option></select></template><label class="tick" v-if="section==='需求池'"><input type="checkbox" v-model="mine">由我负责</label></div>
+<div class="tools-row" :class="{'material-filters':section==='资料管理','demand-filters':section==='需求池'}" v-if="['资料管理','需求池'].includes(section)"><label class="studio-search"><ic n="Search" :size="17"/><input v-model="q" :aria-label="section==='资料管理'?'搜索资料':'搜索需求'" :placeholder="section==='资料管理'?'搜索名称、文件名或负责人':t('搜索需求、用途、提交人、负责人或编号')"></label><select v-model="filter" aria-label="按状态筛选"><option value="">{{t('全部状态')}}</option><option v-for="v in (section==='资料管理'?['草稿','待审核','待定时发布','已发布','已下架','已退回','即将到期','待内容复核','已过期','证据待复核']:['待受理','处理中','合并处理中','待补充','审核中','待定时发布','已交付','已关闭'])" :value="v">{{t(v)}}</option></select><template v-if="section==='资料管理'"><select v-model="typeFilter" aria-label="按资料类型筛选"><option value="">全部类型</option><option v-for="t in a.library.types" :value="t.name">{{t.name}}</option></select><select v-model="bgFilter" aria-label="按 BG 筛选"><option value="">全部 BG</option><option v-for="bg in a.managementBgs">{{bg}}</option></select></template><label class="tick" v-if="section==='需求池'"><input type="checkbox" v-model="mine">由我负责</label></div>
 <template v-if="section==='资料管理'">
   <div class="admin-table-wrap" role="region" aria-label="资料管理列表" tabindex="0" v-if="materialRows.length"><table class="admin-table">
     <thead><tr><th scope="col">资料名称</th><th scope="col">类型</th><th scope="col">所属BG</th><th scope="col">负责人</th><th scope="col">版本</th><th scope="col">附件数</th><th scope="col">更新时间</th><th scope="col">到期日期</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
@@ -40,10 +45,18 @@
   </table></div><div v-else class="empty">{{t('暂无内容')}}</div>
 </template>
 <template v-if="section==='需求池'">
-  <div class="admin-table-wrap" role="region" aria-label="需求池列表" tabindex="0" v-if="queue.length"><table class="admin-table">
-    <thead><tr><th scope="col">需求名称</th><th scope="col">类型</th><th scope="col">提交人 / BG</th><th scope="col">期望 / 提交日期</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
-    <tbody><tr v-for="r in queue" :key="r.id"><th scope="row">{{r.title}}<small>{{r.id}}</small></th><td>{{r.category||'资料需求'}}</td><td>{{r.submitterName || r.name}}<small>{{r.bg}}</small></td><td class="admin-nowrap">{{r.due||date(r.created)}}<small v-if="r.promised && !['已交付','已关闭'].includes(r.status)">{{r.promised<new Date().toISOString().slice(0,10)?'已逾期':'承诺交付'}} {{r.promised}}</small></td><td><span class="badge" :data-state="t(r.status)">{{t(r.status)}}</span></td><td><button class="btn mini" @click="startReq(r)">查看需求</button></td></tr></tbody>
-  </table></div><div v-else class="empty">{{t('暂无内容')}}</div>
+  <div class="admin-table-wrap" role="region" aria-label="需求池列表" tabindex="0" v-if="queue.length">
+    <table class="admin-table demand-table">
+      <thead><tr><th scope="col">{{t('需求内容')}}</th><th scope="col">{{t('提交人')}}</th><th scope="col">{{t('处理进度')}}</th><th scope="col">{{t('交付时间')}}</th><th scope="col">{{t('操作')}}</th></tr></thead>
+      <tbody><tr v-for="r in queue" :key="r.id">
+        <th scope="row"><strong>{{r.title}}</strong><p class="demand-excerpt">{{r.purpose}}</p><small>{{[t(r.category || '资料需求'), r.format, r.id].filter(Boolean).join(' · ')}}</small></th>
+        <td :data-label="t('提交人')">{{r.submitterName || r.name}}<small>{{r.bg}} · {{t('提交于')}} {{date(r.created)}}</small></td>
+        <td :data-label="t('处理进度')"><span class="badge" :data-state="r.status">{{t(r.status)}}</span><small>{{r.owner ? t('负责人')+' · '+r.owner : t('待分派')}}</small></td>
+        <td :data-label="t('交付时间')"><div>{{t('期望使用')}} · {{date(r.due) || t('未指定')}}</div><small :class="{'demand-overdue':demandOverdue(r)}">{{t('承诺交付')}} · {{date(r.promised) || t('未设置')}} <b v-if="demandOverdue(r)">{{t('已逾期')}}</b></small></td>
+        <td><button class="btn mini" @click="startReq(r)">{{t('查看需求')}}</button></td>
+      </tr></tbody>
+    </table>
+  </div><div v-else class="empty">{{t(a.queue.length ? '没有符合筛选条件的需求' : '暂无资料需求')}}</div>
 </template>
 <template v-if="section==='发布审核'">
   <label class="tick" v-if="isRev"><input type="checkbox" v-model="assignedOnly">仅待我审核</label>
@@ -218,7 +231,24 @@
 <details v-if="form.files.length"><summary>权限效果预览</summary><div class="form-cols"><label>身份<select v-model="sim.role"><option>伙伴</option><option>员工</option></select></label><label v-for="(v,k) in {bg:'BG',region:'区域'}">{{v}}<input v-model="sim[k]"></label><label v-if="sim.role==='员工'">岗位<select v-model="sim.job"><option>售前</option><option>售后</option><option>销售</option></select></label><label v-if="sim.role==='伙伴'">伙伴企业 ID<input v-model="sim.companyId"></label><label>国家<select v-model="sim.country"><option v-for="o in a.audienceCatalog.countries" :value="o.value">{{o.label}}</option></select></label><label>伙伴类型<select v-model="sim.channel"><option value="">未指定</option><option v-for="o in partnerTypesFor(a.audienceCatalog,sim.bg.trim())" :key="o.value" :value="o.value">{{o.label}}</option></select></label></div><p v-for="f in form.files">{{f.name}} · {{simulate(f)}}</p></details><p class="error-text" v-if="localError">{{localError}}</p><div class="action-row"><button type="button" class="btn" :disabled="busy||uploading" @click="save(false)">保存草稿</button><button class="btn red" :disabled="busy||uploading">提交审核</button></div></form>
 <template v-if="view==='cancelSchedule'"><h2>取消定时发布</h2><p>《{{review.title}}》原定 {{releaseTime(review.publishAt)}} 发布。取消后会退回编辑，需重新提交审核。</p><button class="btn" :disabled="busy" @click="action({op:'cancelSchedule',id:review.id,publishAt:review.publishAt}).then(ok=>ok&&back())">确认取消排期</button></template>
 <template v-if="view==='withdraw'"><h2>下架资料</h2><p>《{{review.title}}》v{{review.version}} 下架后，系统会通知下载过此版本的用户停止使用。</p><label>替代资料（可选）<select v-model="replacementId"><option value="">暂无替代资料</option><option v-for="m in a.published.filter(x=>x.id!==review.id && x.published && can('withdraw',x.bg) && (!x.expires || x.expires>=new Date().toISOString().slice(0,10)))" :value="m.id">{{m.title}} · v{{m.version}}</option></select></label><label>原因<textarea v-model.trim="comment"></textarea></label><button class="btn red" :disabled="busy||!comment" @click="action({op:'withdraw',id:review.id,version:review.version,replacementId,comment}).then(ok=>ok&&back())">确认下架</button></template>
-<template v-if="view==='req'&&r"><h2>{{r.title}}</h2><p class="lead">{{r.purpose}}</p><div class="meta-line">{{r.id}} · {{r.submitterName || r.name}} · {{t(r.status)}} · {{r.owner||'待分派'}}</div><p class="notice">期望格式：{{r.format||'不限'}} · 期望日期：{{r.due||'未指定'}} · {{r.external?'需要对客外发':r.needDownload?'需要下载':'可预览'}}</p><p v-if="r.searchContext" class="meta-line">{{Object.values(r.searchContext).filter(v=>v && v!=='全部').join(' · ')}}</p><p class="meta-line">{{[r.country,r.channel,r.promised?'承诺交付 '+r.promised:''].filter(Boolean).join(' · ')}}</p><p v-if="r.parentId" class="notice">已合并至 {{r.parentId}} <button class="btn mini" @click="startReq(a.queue.find(x=>x.id===r.parentId))">打开主需求</button></p><p v-for="child in a.queue.filter(x=>x.parentId===r.id)" class="meta-line">关联需求 · {{child.id}} · {{child.name}} · {{child.status}}</p><ol class="steps"><li v-for="h in r.history">{{h.action}}<small>{{h.name}} · {{date(h.at)}}</small></li></ol>
+<template v-if="view==='req'&&r">
+  <section class="demand-detail" aria-labelledby="demand-title">
+    <div class="demand-detail-head"><h2 id="demand-title">{{r.title}}</h2><span class="badge" :data-state="r.status">{{t(r.status)}}</span></div>
+    <small>{{t(r.category || '资料需求')}} · {{r.id}}</small>
+    <h3>{{t('资料用途')}}</h3><p class="demand-purpose">{{r.purpose || '—'}}</p>
+    <dl class="demand-fields">
+      <div><dt>{{t('提交人')}}</dt><dd>{{r.submitterName || r.name}}</dd></div>
+      <div><dt>{{t('BG / 国家 / 渠道')}}</dt><dd>{{[r.bg,r.country,r.channel].map(v=>v || '—').join(' / ')}}</dd></div>
+      <div><dt>{{t('负责人')}}</dt><dd>{{r.owner || t('待分派')}}</dd></div>
+      <div><dt>{{t('提交日期')}}</dt><dd>{{date(r.created)}}</dd></div>
+      <div><dt>{{t('期望使用日期')}}</dt><dd>{{date(r.due) || t('未指定')}}</dd></div>
+      <div><dt>{{t('承诺交付日期')}}</dt><dd :class="{'demand-overdue':demandOverdue(r)}">{{date(r.promised) || t('未设置')}} <b v-if="demandOverdue(r)">{{t('已逾期')}}</b></dd></div>
+      <div><dt>{{t('期望格式')}}</dt><dd>{{r.format || t('格式不限')}}</dd></div>
+      <div><dt>{{t('使用要求')}}</dt><dd>{{[r.needDownload && t('需要下载原件'), r.external && t('需要发给客户')].filter(Boolean).join(' · ') || t('可预览')}}</dd></div>
+    </dl>
+    <p v-if="r.searchContext && Object.values(r.searchContext).some(v=>v && v!=='全部')" class="meta-line">{{t('提交时的搜索条件')}} · {{Object.values(r.searchContext).filter(v=>v && v!=='全部').join(' · ')}}</p>
+  </section>
+  <p v-if="r.parentId" class="notice">已合并至 {{r.parentId}} <button class="btn mini" @click="startReq(a.queue.find(x=>x.id===r.parentId))">打开主需求</button></p><p v-for="child in a.queue.filter(x=>x.parentId===r.id)" class="meta-line">关联需求 · {{child.id}} · {{child.name}} · {{child.status}}</p><h3>{{t('处理记录')}}</h3><ol class="steps"><li v-for="h in r.history">{{h.action}}<small>{{h.name}} · {{date(h.at)}}</small></li></ol>
 <template v-if="!r.parentId && !['已交付','已关闭'].includes(r.status)"><div v-if="can('demand',r.bg)" class="content-ops"><label>承诺交付日期<input v-model="promiseDate" type="date"></label><button class="btn mini" :disabled="busy||!promiseDate" @click="action({op:'planDemand',id:r.id,promised:promiseDate})">保存并通知</button><label>合并同类需求<select v-model="mergeChild"><option value="">选择并入本需求的记录</option><option v-for="x in a.queue.filter(x=>x.bg===r.bg && x.id!==r.id && !x.parentId && ['待受理','处理中','待补充'].includes(x.status))" :value="x.id">{{x.title}} · {{x.name}} · {{x.id}}</option></select></label><button class="btn mini" :disabled="busy||!mergeChild" @click="action({op:'mergeDemand',id:r.id,childId:mergeChild}).then(ok=>ok&&(mergeChild=''))">合并制作</button></div><div class="action-row"><button v-if="can('demand',r.bg)" class="btn" @click="handle('claim')">我来处理</button><button v-if="can('edit',r.bg)" class="btn dark" @click="edit(null,r.id)">按需求制作资料</button></div><div class="form" v-if="can('assign',r.bg)"><label>分派给<input v-model="assignTo" placeholder="维护人名称"></label><button class="btn" :disabled="!assignTo" @click="handle('assign')">分派</button></div><details v-if="can('demand',r.bg)"><summary>关联已发布资料交付</summary><select v-model="delivery" @change="fileIds=[]"><option value="">选择资料</option><option v-for="m in a.published.filter(x=>x.published)" :value="m.id">{{m.title}}</option></select><label class="tick" v-for="f in (dm?dm.files:[])"><input type="checkbox" :value="f.id" v-model="fileIds">{{f.name}}</label><button class="btn red" :disabled="!fileIds.length||busy" @click="handle('deliver')">交付并通知</button></details><label v-if="can('demand',r.bg)">处理说明<textarea v-model.trim="comment" rows="2"></textarea></label><div class="action-row"><button v-if="can('demand',r.bg)" class="btn" :disabled="!comment||busy" @click="handle('ask')">请提交人补充</button><button v-if="can('demand',r.bg)" class="btn" :disabled="!comment||busy" @click="handle('decline')">暂不制作并回复</button></div></template></template>
 <section v-if="view==='packStatus'" class="form" aria-labelledby="pack-status-title">
   <h2 id="pack-status-title">{{reviewPack.active===false ? '启用场景包' : '停用场景包'}}</h2>
